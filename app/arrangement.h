@@ -25,6 +25,7 @@ struct Part {
   int level = 80, pan = 0;
   bool muted = false;
   std::array<Beat,maxBeats> beats{}, offbeats{};
+  PlayerSettings player{};
   Beat& at(int tick) { return (tick%2 ? offbeats : beats)[tick/2]; }
   const Beat& at(int tick) const { return (tick%2 ? offbeats : beats)[tick/2]; }
   int endTick(int start, int limit) const;

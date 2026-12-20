@@ -14,6 +14,8 @@ TEST_CASE("Help search recognizes workflow terms in any order and case", "[deskt
   CHECK(first("entry STEP")==Notes);
   CHECK(first("bars loop")==Passages);
   CHECK(first("no sound")==Sound);
+  CHECK(first("physical model")==Builder);
+  CHECK(first("drum kit")==Builder);
   CHECK(first("shortcuts")==Keys);
   CHECK(first("EQ parametric")==Equalizer);
   CHECK(first("export A-B")==Export);

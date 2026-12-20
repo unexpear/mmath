@@ -1,6 +1,6 @@
 #pragma once
 
-#include <chrono>
+#include <mmathen/sink/staged_file.h>
 #include <filesystem>
 #include <string>
 
@@ -28,64 +28,6 @@ inline bool sameFile(const std::filesystem::path& a, const std::filesystem::path
 #endif
 }
 
-// Keep the previous file intact until the writer has successfully closed.
-// Reserving a directory next to the destination gives concurrent exports
-// distinct paths on the same filesystem, so publish is a single rename.
-class ExportFile {
-  std::filesystem::path destination_, directory_, staged_;
-
- public:
-  ExportFile() = default;
-  ExportFile(const ExportFile&) = delete;
-  ExportFile& operator=(const ExportFile&) = delete;
-
-  ~ExportFile() {
-    std::error_code ec;
-    if (!staged_.empty()) std::filesystem::remove(staged_, ec);
-    if (!directory_.empty()) std::filesystem::remove(directory_, ec);
-  }
-
-  bool prepare(const std::filesystem::path& destination) {
-    namespace fs = std::filesystem;
-    if (destination.filename().empty() || !directory_.empty()) return false;
-    std::error_code ec;
-    const auto status = fs::symlink_status(destination, ec);
-    if (status.type() != fs::file_type::not_found && !fs::is_regular_file(status)) return false;
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    for (int attempt = 0; attempt < 16; ++attempt) {
-      const auto dir = destination.parent_path() /
-          (".mmathen-" + std::to_string(stamp) + "-" + std::to_string(attempt));
-      if (!fs::create_directory(dir, ec)) {
-        if (ec) return false;
-        continue;
-      }
-      directory_ = dir;
-      destination_ = destination;
-      staged_ = directory_ / "output";
-      return true;
-    }
-    return false;
-  }
-
-  std::string path() const { return staged_.string(); }
-
-  bool publish() {
-    namespace fs = std::filesystem;
-    if (staged_.empty()) return false;
-    std::error_code ec;
-    const auto current = fs::symlink_status(destination_, ec);
-    if (current.type() != fs::file_type::not_found) {
-      if (!fs::is_regular_file(current)) return false;
-      const auto writable = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
-      if ((current.permissions() & writable) == fs::perms::none) return false;
-      fs::permissions(staged_, current.permissions() & fs::perms::all, ec);
-      if (ec) return false;
-    }
-    fs::rename(staged_, destination_, ec);
-    if (ec) return false;
-    staged_.clear();
-    return true;
-  }
-};
+using ExportFile = mmathen::StagedFile;
 
 }  // namespace app

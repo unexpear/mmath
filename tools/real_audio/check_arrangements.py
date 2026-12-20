@@ -43,6 +43,7 @@ def main():
             return path
 
         render(scores / "First-Light.mmusic", "legacy", 104, 4, 4)
+        render(scores / "Copper-and-Cedar.mmusic", "two-engines", 112, 6, 8)
         built_in = render("--symphony", "orchestra", 104, 20, 24)
         editable = render(scores / "Northwind.mmusic", "Northwind", 104, 20, 24)
         if not filecmp.cmp(built_in, editable, shallow=False):

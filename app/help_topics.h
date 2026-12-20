@@ -9,7 +9,7 @@ namespace app::help {
 // English button names, synonyms and the words in the instructions.
 enum TopicId {
   Start, Playback, Equalizer, Dynamics, Pitch, Repair, Export, Tuning,
-  Instruments, Orchestra, Notes, Passages, Saving, References, Sound, Keys, Count
+  Instruments, Orchestra, Notes, Passages, Saving, References, Sound, Keys, Builder, Count
 };
 
 struct Topic {
@@ -120,7 +120,7 @@ inline constexpr Topic topics[] = {
   {"Save and reopen", "save open export mix score mmusic wav project files recover unsaved version",
    "Keep both the music you can edit and the audio you can share.",
    {"In Arrange, choose Save or press Ctrl+S. Choose a name for the editable .mmusic file.",
-    "Choose Open or drop one .mmusic file. For unsaved edits, choose Save and open to keep your draft or Cancel to keep editing. Save older scores as a new copy for version 2.",
+    "Choose Open or drop one .mmusic file. For unsaved edits, choose Save and open to keep your draft or Cancel to keep editing. Save a separate copy for earlier apps. Scores with modeled players use version 3.",
     "Choose Export WAV for a stereo recording at 48 kHz and 24 bits. The mix uses all active bars, including those outside a rehearsal range.",
     "If a part is missing, check its level, Mute and Solo. If the file cannot be written, choose another name in a writable folder."},
    "A WAV contains mixed sound. Keep the .mmusic file to change individual notes and instruments."},
@@ -147,7 +147,15 @@ inline constexpr Topic topics[] = {
     "In a recording, Space plays or pauses. J and L seek five seconds. Hold Shift for 0.1 second. A and B mark a selection in Analyzer or Music & tuner.",
     "In Arrange, Space plays or stops. Left and Right move one cell. Hold Shift to move a bar. Up and Down select a track. Delete or Backspace clears a cell.",
     "Ctrl+O opens a file. In Arrange, Ctrl+S saves a score, Ctrl+Z undoes and Ctrl+Y redoes."},
-   "Tab moves focus between controls. Enter activates a focused button. Finish typing or dismiss a popup before using playback or editing shortcuts."}
+   "Tab moves focus between controls. Enter activates a focused button. Finish typing or dismiss a popup before using playback or editing shortcuts."},
+
+  {"Player Builder", "physical models modeled custom player performance preview settings sliders instruments sax drum kit snare celesta mmplayer",
+   "Shape a modeled instrument and use it in a score.",
+   {"In Arrange, select the track you want to change. Switch to Player Builder and choose an instrument.",
+    "Adjust a slider and play a phrase. Compare with the built-in player. The preview leaves your open recording in place.",
+    "Choose Use on track to copy these settings to the selected part. Save the score to keep this sound with the music.",
+    "To reuse the player separately, save it with a name. Export a .mmplayer file to share it and use Import to bring one back."},
+   "Names starting with Model use physical synthesis. The recorded instruments and ensembles remain available in Sound."}
 };
 static_assert(std::size(topics)==Count);
 

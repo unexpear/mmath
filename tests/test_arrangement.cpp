@@ -306,4 +306,36 @@ TEST_CASE("Articulations change the performance and reverberation decays in the 
     CHECK(active);
   }
 }
+TEST_CASE("Mixed scores preserve player snapshots and sampled voices", "[arrange][models]") {
+  const std::string file="test-model-score.mmusic";
+  REQUIRE_FALSE(fs::exists(file));
+  auto score=exampleArrangement();
+  score.bars=1;
+  REQUIRE(saveArrangement(score,file));
+  std::string version;
+  REQUIRE(std::ifstream(file)>>version);
+  CHECK(version=="MMathEn-2");
+  score.parts[1].voice=Voice::ModelViolin;
+  const auto builtIn=renderArrangement(score,440,24000,running);
+  REQUIRE(builtIn.frames>0);
+  score.parts[1].player={{"bowForceScale",1.2345678901234567}};
+  REQUIRE(score.valid());
+  REQUIRE(saveArrangement(score,file));
+  REQUIRE(std::ifstream(file)>>version);
+  CHECK(version=="MMathEn-3");
+  auto loaded=openArrangement(file);
+  REQUIRE(loaded==score);
+  const auto actual=renderArrangement(*loaded,440,24000,running);
+  REQUIRE(actual.frames==builtIn.frames);
+  CHECK(actual.samples!=builtIn.samples);
+  CHECK(actual.samples==renderArrangement(score,440,24000,running).samples);
+  score.parts[1].voice=Voice::Mandolin;
+  CHECK_FALSE(score.valid());
+  for (const auto* fields : {"-1","129","1 unknown 0","1 bowForceScale 99",
+                             "1 bowForceScale nan","2 bowForceScale 1 bowForceScale 1"}) {
+    std::ofstream(file)<<"MMathEn-3 120 1 -1 1 0 0\n\"Model violin\" 80 0 0 0 "<<fields<<"\n";
+    CHECK_FALSE(openArrangement(file));
+  }
+  CHECK(fs::remove(file));
+}
 }  // namespace

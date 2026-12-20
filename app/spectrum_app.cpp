@@ -28,6 +28,7 @@
 //               [--export out.wav] [--export-range FROM TO] [--flat] [--truepeak] [--normalize]
 //               [--linear] [--method psola|pv|pghi|hybrid] [--tab repair]
 //               [file.wav]
+//   mmathen_app --builder [instrument-key] [--builder-play] [--players file] [--builder-load NAME]
 //   mmathen_app --reference-demo reference-suite.tsv
 //   saves a PNG of the window after S seconds (after any background job has
 //   finished), plus out.png.txt with run statistics, and exits.
@@ -37,6 +38,8 @@
 #include "precision_tuner.h"
 #include "tuner_panel.h"
 #include "arrange_panel.h"
+#include "model_preview.h"
+#include "player_builder_panel.h"
 #include "audio_output.h"
 #include "desktop_style.h"
 #include "help_panel.h"
@@ -285,6 +288,7 @@ struct Job {
   std::atomic<bool> cancelled{false};
   std::atomic<float> renderProgress{0.0f};
   app::ExportFile output;
+  std::string destination;
   // Results (written by the worker before `done`, read after it).
   WavData mix;
   bool mixExport = false;
@@ -343,7 +347,11 @@ struct App {
   bool exportLinearPhase = false;
   app::PrecisionTuner streamingTuner;
   app::tuner::Panel tunerPanel;
-  bool tunerView = false, arrangeView = false;
+  bool tunerView = false, arrangeView = false, builderView = false;
+  app::builder::Panel builder;
+  app::music::ModelPreview modelPreview;
+  std::string scorePath, recordingPath;
+  std::size_t builderFrames = 0;
   app::music::ArrangePanel arrangement;
   bool confirmClose = false, discardAndQuit = false;
   int playingBeats = 0, playingFirstTick = 0;
@@ -629,6 +637,7 @@ struct App {
     std::vector<float> samples(data + 2 * first, data + 2 * end);
     job = std::make_unique<Job>(trackGeneration);
     job->kind = Job::Export;
+    job->destination = path;
     Job* j = job.get();
     NormalizeTarget target;
     target.lufs = kExportTargets[std::clamp(exportTarget, 0, 3)].lufs;
@@ -1125,6 +1134,7 @@ struct App {
   }
 
   void stopPreview() {
+    modelPreview.cancel();
     if (job && job->kind == Job::Arrange && !job->mixExport) job->cancelled.store(true);
     SDL_LockAudioStream(play);
     e().stopTone();
@@ -1135,6 +1145,7 @@ struct App {
   void acceptScore() {
     if (!incoming) return;
     stopPreview();
+    scorePath = incoming->path;
     arrangement.replace(incoming->score);
     arrangement.saved = incoming->score;
     arrangement.message = "Opened " + baseName(incoming->path);
@@ -1143,14 +1154,12 @@ struct App {
   }
 
   void openScore(const std::string& path) {
-    if (incoming || overwrite || dialogOpen) {
+    if (incoming || overwrite || dialogOpen || builder.dialogOpen()) {
       fileNotice = "Finish the current file choice before opening another score.";
       return;
     }
     auto score = app::music::openArrangement(path);
-    arrangeView = true;
-    tunerView = referenceView = false;
-    paramsDirty = true;
+    selectView(3);
     if (!score) {
       arrangement.message = "Cannot read this arrangement. Your current score is unchanged.";
       return;
@@ -1161,7 +1170,7 @@ struct App {
 
   void loadPath(const std::string& path) {
     fileNotice.clear();
-    if (incoming || overwrite || dialogOpen) {
+    if (incoming || overwrite || dialogOpen || builder.dialogOpen()) {
       fileNotice = "Finish the current file choice before opening another file.";
       return;
     }
@@ -1178,12 +1187,12 @@ struct App {
     auto w = readWavFile(path);
     if (!w.ok()) {
       status = baseName(path) + ": " + errorText(w.error());
-      if (arrangeView || tunerView || referenceView) fileNotice = status;
+      if (arrangeView || tunerView || referenceView || builderView) fileNotice = status;
       return;
     }
-    if (arrangeView) stopPreview();
-    arrangeView = referenceView = false;
-    paramsDirty = true;
+    if (builderView || arrangeView || referenceView) selectView(0);
+    modelPreview.cancel();
+    recordingPath = path;
     loadWav(w.value(), baseName(path));
   }
 
@@ -1195,6 +1204,7 @@ struct App {
       status = "Demo synthesis failed.";
       return;
     }
+    recordingPath.clear();
     loadWav(w, "Demo: plucked string root, fifth, octave");
   }
 
@@ -1222,6 +1232,7 @@ struct App {
     j->mixStart = range.first*8;
     j->mixRate = spec.freq;
     if (j->mixExport) path = withExtension(std::move(path), ".wav");
+    j->destination = path;
     const int fs = j->mixExport ? 48000 : std::min(48000,spec.freq);
     j->thread = std::thread([j, path, fs, range, note, score=arrangement.score] {
       try {
@@ -1275,7 +1286,12 @@ struct App {
       error = std::string("Cannot read the playback format: ") + SDL_GetError();
       return;
     }
-    auto w = app::music::instrumentTones(notes, tunerPanel.a4, spec.freq, tunerPanel.performance, arpeggiate, strum);
+    if (app::music::modeled(performance.voice)) {
+      modelPreview.request(notes, tunerPanel.a4, spec.freq, performance, arpeggiate, strum);
+      return;
+    }
+    modelPreview.cancel();
+    auto w = app::music::instrumentTones(notes, tunerPanel.a4, spec.freq, performance, arpeggiate, strum);
     if (!w.frames) {
       error = "Cannot play these notes at this sample rate. Choose a lower note.";
       return;
@@ -3003,7 +3019,7 @@ struct App {
 
   void playbackKeys() {
     const auto& io = ImGui::GetIO();
-    if (arrangeView || !fileReady() || io.WantTextInput || ImGui::IsAnyItemActive() || io.KeyCtrl || io.KeyAlt || io.KeySuper ||
+    if (arrangeView || builderView || !fileReady() || io.WantTextInput || ImGui::IsAnyItemActive() || io.KeyCtrl || io.KeyAlt || io.KeySuper ||
         ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return;
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && !io.NavVisible) setPlaying(!e().playing.load());
     const double step = io.KeyShift ? 0.1 : 5.0;
@@ -3112,8 +3128,56 @@ struct App {
     }
   }
 
+  // Auditions temporarily take over the output. The recording, original
+  // samples, playback position, loop points and processing stay intact.
+  bool playPhrase(std::vector<double>& mono, int rateHz) {
+    SDL_AudioSpec spec{};
+    if (mono.empty() || rateHz <= 0 || !SDL_GetAudioStreamFormat(play, &spec, nullptr) || spec.freq <= 0)
+      return false;
+    // swapPreview upsamples in the callback. For a lower-rate source file,
+    // downsample the phrase with SDL's filtered converter before locking.
+    if (rateHz > spec.freq) {
+      const SDL_AudioSpec from{SDL_AUDIO_F32, 1, rateHz}, to{SDL_AUDIO_F32, 1, spec.freq};
+      if (mono.size() > std::numeric_limits<int>::max()/sizeof(float)) return false;
+      const std::vector<float> input(mono.begin(), mono.end());
+      Uint8* output = nullptr;
+      int bytes = 0;
+      if (!SDL_ConvertAudioSamples(&from, reinterpret_cast<const Uint8*>(input.data()),
+            static_cast<int>(input.size()*sizeof(float)), &to, &output, &bytes)) return false;
+      const std::unique_ptr<Uint8, decltype(&SDL_free)> buffer(output, SDL_free);
+      if (bytes <= 0 || !output) return false;
+      const auto* samples = reinterpret_cast<const float*>(output);
+      mono.assign(samples, samples + bytes/sizeof(float));
+      rateHz = spec.freq;
+    }
+    SDL_LockAudioStream(play);
+    e().swapPreview(mono, spec.freq, false, false, rateHz);
+    SDL_UnlockAudioStream(play);
+    return true;
+  }
+
+  void drawBuilder() {
+    builder.draw();
+    if (builder.wantStop()) stopPreview();
+    if (auto audio = builder.takeAudio()) {
+      const auto frames = audio->mono.size();
+      if (playPhrase(audio->mono, static_cast<int>(app::audition::kRate))) {
+        builderFrames = frames;
+      } else {
+        fileNotice = "Could not preview the player. Check your audio device.";
+      }
+    }
+    if (auto p = builder.takeTrackPlayer()) {
+      if (arrangement.applyPlayer(p->instrument, p->values)) selectView(3);
+      else fileNotice = "Could not apply the player to this part.";
+    }
+  }
+
   void selectView(int requested) {
-    if (arrangeView != (requested == 3)) stopPreview();
+    if (builderView && requested != 4) builder.cancelPlayback();
+    if (arrangeView != (requested == 3) || builderView != (requested == 4) ||
+        (tunerView && requested != 1)) stopPreview();
+    builderView = requested == 4;
     if (requested == 0) showStart=true;
     arrangeView = requested == 3;
     tunerView = requested == 1;
@@ -3143,7 +3207,7 @@ struct App {
   bool showStart=true;
 
   bool atStart() const {
-    return showStart && !arrangeView && !tunerView && !referenceView && !mic &&
+    return showStart && !builderView && !arrangeView && !tunerView && !referenceView && !mic &&
            !retryMic && !fileReady() && audioError.empty();
   }
 
@@ -3152,6 +3216,7 @@ struct App {
 
   int currentHelp() const {
     using namespace app::help;
+    if (builderView) return Builder;
     if (arrangeView) return Orchestra;
     if (referenceView) return References;
     if (tunerView) return mic || tunerPanel.instrument==app::tuner::General ? Tuning : Instruments;
@@ -3247,8 +3312,8 @@ struct App {
   void drawHeader() {
     const float u = app::ui::unit();
     app::ui::heading("MMathEn", 22);
-    static constexpr const char* views[] = {"Analyzer", "Music & tuner", "Reference recordings", "Arrange"};
-    int view = arrangeView ? 3 : referenceView ? 2 : tunerView ? 1 : 0;
+    static constexpr const char* views[] = {"Analyzer", "Music & tuner", "Reference recordings", "Arrange", "Player Builder"};
+    int view = builderView ? 4 : arrangeView ? 3 : referenceView ? 2 : tunerView ? 1 : 0;
     int requested = -1;
     const float gap = ImGui::GetStyle().ItemSpacing.x;
     const float remaining = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - ImGui::GetItemRectMax().x;
@@ -3297,7 +3362,7 @@ struct App {
 
   void showDialog(Pending kind, const SDL_DialogFileFilter* filters,
                   std::optional<ExportRange> range = std::nullopt) {
-    if (dialogOpen || overwrite) return;
+    if (dialogOpen || overwrite || builder.dialogOpen()) return;
     dialogOpen = true;
     fileNotice.clear();
     auto* dialog = new Dialog{choices, {kind, trackGeneration, range, {}}};
@@ -3322,6 +3387,11 @@ struct App {
     if (list && list[0]) dialog->request.path = list[0];
     std::lock_guard<std::mutex> lock(queue->mutex);
     queue->ready.push_back(std::move(dialog->request));
+  }
+
+  bool isPlayerFile(const std::filesystem::path& path) const {
+    const auto& players = builder.playersPath();
+    return app::sameFile(path, players) || app::sameFile(path, std::filesystem::path(players) += ".bak");
   }
 
   void applyChoice(Choice item, bool confirmed = false) {
@@ -3353,6 +3423,11 @@ struct App {
     const char* suffix = item.kind == Pending::SaveScore ? ".mmusic" :
                          item.kind == Pending::ExportSvg ? ".svg" : ".wav";
     const auto path = withExtension(item.path, suffix);
+    if (isPlayerFile(path)) {
+      incoming.reset();
+      fileNotice = "Choose another destination. That file stores your players or their backup.";
+      return;
+    }
     if (incoming && app::sameFile(incoming->path, path)) {
       incoming.reset();
       fileNotice = "The new score is at that location. Save your draft to a different file first.";
@@ -3373,6 +3448,7 @@ struct App {
         return;
       }
       arrangement.saved = arrangement.score;
+      scorePath = path;
       arrangement.message = "Saved " + baseName(path);
       acceptScore();
     } else if (busy()) {
@@ -3491,6 +3567,7 @@ struct App {
       applyChoice(std::move(item));
     }
     pollJob();
+    builder.update();
     referenceDemo.poll();
     if (paramsDirty) publish();
     pumpAudio(dt);
@@ -3504,7 +3581,7 @@ struct App {
     }
     ImGui::GetStyle().FontScaleMain = textZoom * .01f;
     const bool popup=ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup);
-    const bool choosingFile = incoming || overwrite || dialogOpen;
+    const bool choosingFile = incoming || overwrite || dialogOpen || builder.dialogOpen();
     if (!popup && !confirmClose && !choosingFile && ImGui::IsKeyPressed(ImGuiKey_F1,false)) help.open(currentHelp());
     if (!help.requested && !confirmClose && !choosingFile) {
       fileKeys();
@@ -3531,26 +3608,46 @@ struct App {
         }
       } else if (help.selected==app::help::Tuning || help.selected==app::help::Instruments) {
         selectView(1);
+      } else if (help.selected==app::help::Builder) {
+        selectView(4);
       } else {
         selectView(3);
       }
     }
     filePrompts();
+    // A single decision covers both documents. Approving a player discard
+    // must never bypass an unsaved arrangement (or vice versa).
     if (confirmClose) {
-      ImGui::OpenPopup("Unsaved arrangement");
+      ImGui::OpenPopup("Unsaved changes");
       confirmClose = false;
     }
-    if (ImGui::BeginPopupModal("Unsaved arrangement",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-      ImGui::TextUnformatted("Your score has unsaved changes.");
-      if (ImGui::Button("Return to score") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-        arrangeView = true;
-        referenceView = tunerView = false;
-        paramsDirty = true;
+    if (ImGui::BeginPopupModal("Unsaved changes",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+      const bool scoreChanged = arrangement.score != arrangement.saved;
+      const bool playersChanged = builder.anyUnsaved();
+      if (scoreChanged) ImGui::TextUnformatted("Your score has unsaved changes.");
+      if (playersChanged) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(420.0f * app::ui::unit(), io.DisplaySize.x*.8f));
+        ImGui::Text("Unsaved players: %s", builder.unsavedPlayers().c_str());
+        ImGui::PopTextWrapPos();
+      }
+      if (scoreChanged && ImGui::Button("Return to score")) {
+        selectView(3);
         ImGui::CloseCurrentPopup();
       }
-      ImGui::SameLine();
-      if (ImGui::Button("Discard and close")) discardAndQuit = true;
+      if (playersChanged && ImGui::Button("Return to Player Builder")) {
+        selectView(4);
+        ImGui::CloseCurrentPopup();
+      }
+      if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+      if (!playersChanged) ImGui::SameLine();
+      if (ImGui::Button(playersChanged && scoreChanged ? "Discard both and close" : "Discard and close"))
+        discardAndQuit = true;
       ImGui::EndPopup();
+    }
+    if (builderView) {
+      drawBuilder();
+      ImGui::End();
+      return;
     }
     if (arrangeView) {
       if (ImGui::BeginChild("arrangement")) drawArrangement();
@@ -3574,7 +3671,7 @@ struct App {
     if (tunerView) {
       const auto previousRange=tunerPanel.pitchRange();
       tunerPanel.microphone = e().mode.load() == kMic;
-      tunerPanel.music.previewing = e().previewing.load();
+      tunerPanel.music.previewing = e().previewing.load() || modelPreview.pending();
       tunerPanel.refined = streamingTuner.refined;
       tunerPanel.draw(tune, tuneLevelDb, e().mode.load() == kMic || (e().mode.load() == kFile && e().playing.load()));
       if(previousRange!=tunerPanel.pitchRange()) {
@@ -3582,9 +3679,7 @@ struct App {
         histPos=0; resetTuner();
       }
       if (tunerPanel.music.stopRequested) {
-        SDL_LockAudioStream(play);
-        e().stopTone();
-        SDL_UnlockAudioStream(play);
+        stopPreview();
         tunerPanel.music.stopRequested = false;
       }
       if(!tunerPanel.music.audition.empty()) {
@@ -3592,6 +3687,10 @@ struct App {
         tunerPanel.music.audition.clear();
         tunerPanel.music.arpeggiate = false;
         tunerPanel.music.strum = false;
+      }
+      if (auto w = modelPreview.poll(tunerPanel.performance.voice)) {
+        if (!playPhrase(w->samples, static_cast<int>(w->rate.value())))
+          tunerPanel.music.previewError = "Cannot preview this note. Try a different pitch.";
       }
       ImGui::End();
       return;
@@ -3688,6 +3787,7 @@ Usage
   mmathen [recording.wav] [options]
   mmathen [--arrange | --symphony] [score.mmusic] [--export mix.wav]
   mmathen --reference-demo reference-suite.tsv [--reference-track N]
+  mmathen --builder [instrument-key] [--builder-play] [--players FILE] [--builder-load NAME]
 
 Press F1 in the app for searchable help. Drop a WAV or score on the window to open it.
   --arrange      Open the four-part starter score or a supplied .mmusic file
@@ -3700,6 +3800,12 @@ Press F1 in the app for searchable help. Drop a WAV or score on the window to op
 Instruments
   --tuner  --piano  --orchestra  --guitar  --bass  --ukulele  --violin
   --viola  --cello  --mandolin  --mandola  --double-bass
+
+Player Builder
+  --builder [KEY]   Open a modeled instrument, such as cello, drum_kit or alto_sax
+  --builder-play    Render and preview a phrase without replacing the recording
+  --players FILE    Use a separate player library
+  --builder-load NAME    Open a saved player by name or instrument:name
 
 Recording controls
   --tab eq|dyn|fx|repair|set        --eqmode graphic|parametric|match
@@ -3720,6 +3826,7 @@ Rendering
 
 Examples
   mmathen --piano
+  mmathen --builder cello --builder-play
   mmathen --mandolin --mic
   mmathen --symphony --export Northwind.wav --capture score.png
   mmathen take.wav --export clip.wav --export-range 2 7 --capture clip.png)");
@@ -3732,6 +3839,9 @@ int main(int argc, char* argv[]) {
   int referenceTrack = 0, instrumentArg=0;
   bool referenceTrackSet = false;
   bool arrangeArg=false, symphonyArg=false;
+  bool builderArg=false, builderPlay=false;
+  std::string builderKey, builderLoad, playersArg;
+  mmathen::PlayerInstrument builderInstrument{};
   double captureSeconds = 3.0, seekAt = -1.0;
   std::optional<std::pair<double, double>> exportSeconds;
   bool mute = false, useMic = false, compArg = false, transformArg = false, flatArg = false, truePeakArg = false,
@@ -3757,7 +3867,7 @@ int main(int argc, char* argv[]) {
     const std::string_view next = i+1<argc ? argv[i+1] : "";
     const bool more = !next.empty() && !next.starts_with("--") && next!="-h";
     static constexpr std::string_view arguments[]{"--capture","--reference-demo","--reference-track",
-      "--seconds","--preset","--tab","--eqmode","--seek","--match","--shift","--tempo","--method","--export"};
+      "--players","--builder-load","--seconds","--preset","--tab","--eqmode","--seek","--match","--shift","--tempo","--method","--export"};
     if (!more && std::find(std::begin(arguments),std::end(arguments),a)!=std::end(arguments))
       return invalid(a,"needs a value");
     if (a == "--capture" && more) {
@@ -3825,6 +3935,20 @@ int main(int argc, char* argv[]) {
       arrangeArg = symphonyArg = true;
     } else if (a == "--arrange") {
       arrangeArg = true;
+    } else if (a == "--builder") {
+      builderArg = true;
+      if (more && !next.starts_with("-")) {
+        builderKey = argv[++i];
+        if (!mmathen::playerInstrumentFromKey(builderKey, builderInstrument))
+          return invalid(builderKey, "is not a Player Builder instrument key");
+      }
+    } else if (a == "--builder-play") {
+      builderArg = builderPlay = true;
+    } else if (a == "--players") {
+      playersArg = argv[++i];
+    } else if (a == "--builder-load") {
+      builderArg = true;
+      builderLoad = argv[++i];
     } else if (a == "--mic") {
       useMic = true;
     } else if (const int instrument = app::tuner::instrumentForOption(a); instrument >= 0) {
@@ -3845,6 +3969,11 @@ int main(int argc, char* argv[]) {
   if (!SDL_strcasecmp(std::filesystem::path(openPath).extension().string().c_str(),".mmusic")) arrangeArg=true;
   const bool effects = compArg || truePeakArg || flatArg || presetArg >= 0 || eqModeArg >= 0;
   const bool offline = exportSeconds || transformArg || !matchPath.empty() || normalizeArg || linearArg;
+  if (builderArg && (arrangeArg || tunerArg || useMic || !referencePath.empty() || effects ||
+                      offline || tabArg >= 0 || methodArg >= 0 || seekAt >= 0 || !exportPath.empty()))
+    return invalid("--builder", "accepts player options and an optional recording only");
+  if (!builderLoad.empty() && !builderKey.empty())
+    return invalid("--builder-load", "selects the instrument from the saved player. Omit the --builder key");
   if (referenceTrackSet && referencePath.empty())
     return invalid("--reference-track", "requires --reference-demo FILE");
   if (useMic && (!openPath.empty() || !referencePath.empty() || !exportPath.empty() || offline || seekAt >= 0))
@@ -3867,6 +3996,20 @@ int main(int argc, char* argv[]) {
   }
   if (!exportPath.empty()) exportPath = withExtension(std::move(exportPath), ".wav");
   const std::string reportPath = capturePath.empty() ? "" : capturePath + ".txt";
+  const auto libraryPath = playersArg.empty() ? mmathen::defaultPlayersPath() : std::filesystem::path(playersArg);
+  auto backupPath = libraryPath;
+  backupPath += ".bak";
+  if (app::sameFile(libraryPath, backupPath))
+    return invalid("--players", "requires separate library and backup files");
+  for (const auto& path : {openPath, matchPath, referencePath, exportPath, capturePath, reportPath}) {
+    if (app::sameFile(path, libraryPath) || app::sameFile(path, backupPath))
+      return invalid("--players", "requires a library and backup separate from inputs and outputs");
+  }
+  if (!playersArg.empty()) {
+    std::error_code ec;
+    if ((std::filesystem::exists(libraryPath, ec) && !std::filesystem::is_regular_file(libraryPath,ec)) || ec)
+      return invalid("--players", "needs a readable file or a new filename");
+  }
   const std::string* outputs[]{&exportPath, &capturePath, &reportPath};
   for (const auto* output : outputs) {
     if (output->empty()) continue;
@@ -3909,11 +4052,30 @@ int main(int argc, char* argv[]) {
   auto appPtr = std::make_unique<App>();
   App& a = *appPtr;
   a.tunerView = tunerArg;
+  a.builder.setPlayersPath(libraryPath);
+  // Dialog callbacks are consumed on the UI thread. Recheck protected
+  // locations there, since the open recording or score may have changed.
+  a.builder.allowWrite = [&a, openPath, matchPath, referencePath, exportPath, capturePath, reportPath]
+      (const std::filesystem::path& path) {
+    for (const auto* input : {&openPath, &matchPath, &referencePath, &exportPath, &capturePath, &reportPath})
+      if (app::sameFile(path,*input)) return false;
+    return !app::sameFile(path,a.scorePath) && !app::sameFile(path,a.recordingPath) &&
+           (!a.job || !app::sameFile(path,a.job->destination)) &&
+           (!a.incoming || !app::sameFile(path,a.incoming->path));
+  };
+  if (!builderKey.empty()) a.builder.select(builderInstrument);
+  if (!builderLoad.empty() && !a.builder.loadByName(builderLoad)) {
+    std::fprintf(stderr, "Cannot load player: %s\n",a.builder.loadError().c_str());
+    appPtr.reset();
+    SDL_Quit();
+    return 1;
+  }
   a.tunerPanel.selectInstrument(instrumentArg);
   a.tunerPanel.showCalibration = calibrationArg;
   a.window = SDL_CreateWindow("MMathEn: music, piano, tuning & sound", static_cast<int>(1500 * s),
                               static_cast<int>(900 * s), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   if (!a.window) return startupError(SDL_GetError());
+  a.builder.window = a.window;
   a.renderer = SDL_CreateRenderer(a.window, nullptr);
   if (!a.renderer) return startupError(SDL_GetError(), a.window);
   SDL_SetRenderVSync(a.renderer, 1);
@@ -3983,7 +4145,10 @@ int main(int argc, char* argv[]) {
     if (symphonyArg) a.arrangement.saved=a.arrangement.score=app::music::symphony();
     if (!openPath.empty()) {
       const auto score=app::music::openArrangement(openPath);
-      if (score) a.arrangement.saved=a.arrangement.score=*score;
+      if (score) {
+        a.scorePath = openPath;
+        a.arrangement.saved=a.arrangement.score=*score;
+      }
       else {
         a.arrangement.message="Cannot open this score. Showing the example.";
         a.lastJobFailed=true;
@@ -4001,8 +4166,12 @@ int main(int argc, char* argv[]) {
     a.startMic();
   } else if (!openPath.empty()) {
     a.loadPath(openPath);
-  } else if (!capturePath.empty()) {
+  } else if (!capturePath.empty() && !builderArg) {
     a.loadDemo();
+  }
+  if (builderArg) {
+    a.selectView(4);
+    if (builderPlay) a.builder.play();
   }
   const auto pending = [&] { return transformArg || !matchPath.empty() || !exportPath.empty(); };
 
@@ -4022,9 +4191,9 @@ int main(int argc, char* argv[]) {
         a.recordingDeviceChanged(ev.adevice);
       }
     }
-    if (!running && capturePath.empty() && a.arrangement.score != a.arrangement.saved) {
+    if (!running && (a.arrangement.score != a.arrangement.saved || a.builder.anyUnsaved())) {
       running = true;
-      a.confirmClose = !a.incoming && !a.overwrite && !a.dialogOpen;
+      a.confirmClose = !a.incoming && !a.overwrite && !a.dialogOpen && !a.builder.dialogOpen();
       if (SDL_GetWindowFlags(a.window) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(a.window);
     }
     if (!running) break;
@@ -4069,7 +4238,7 @@ int main(int argc, char* argv[]) {
       a.seek(seekAt);
       seekDone = true;
     }
-    if (a.busy() || a.referenceDemo.busy()) start = t;  // captures wait for background jobs
+    if (a.busy() || a.referenceDemo.busy() || a.builder.busy() || a.modelPreview.pending()) start = t;  // captures wait for background jobs
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
@@ -4082,7 +4251,8 @@ int main(int argc, char* argv[]) {
     SDL_RenderClear(a.renderer);
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), a.renderer);
 
-    if (!capturePath.empty() && !pending() && !a.busy() && !a.referenceDemo.busy() && t - start >= captureSeconds) {
+    if (!capturePath.empty() && !pending() && !a.busy() && !a.referenceDemo.busy() &&
+        !a.builder.busy() && !a.modelPreview.pending() && t - start >= captureSeconds) {
       SDL_Surface* shot = SDL_RenderReadPixels(a.renderer, nullptr);
       SDL_IOStream* png = shot ? SDL_IOFromFile(imageFile.path().c_str(), "wb") : nullptr;
       bool saved = png && SDL_SavePNG_IO(shot, png, false) && SDL_FlushIO(png);
@@ -4119,6 +4289,8 @@ int main(int argc, char* argv[]) {
         report("helpOpen=%d\nhelpTopic=%s\nhelpResults=%d\nwelcome=%d\n",
             a.help.visible ? 1 : 0,a.help.results.count ? app::help::topics[a.help.selected].title : "",
             a.help.results.count,a.atStart() ? 1 : 0);
+        report("builderView=%d\nbuilderFrames=%llu\n", a.builderView ? 1 : 0,
+               static_cast<unsigned long long>(a.builderFrames));
         report("arrangeView=%d\n",a.arrangeView ? 1 : 0);
         if (a.arrangeView) report("arrangeStatus=%s\nbpm=%d\nbars=%d\n",
             a.arrangement.message.c_str(),a.arrangement.score.bpm,a.arrangement.score.bars);
@@ -4154,15 +4326,16 @@ int main(int argc, char* argv[]) {
       }
       if (!saved) std::fprintf(stderr, "Cannot save screenshot at %s\n", capturePath.c_str());
       if (!reported) std::fprintf(stderr, "Cannot save capture report at %s\n", reportPath.c_str());
-      const bool sourceOk = arrangeArg || (useMic ? a.mic && a.inputFrames && a.now() - a.lastInput <= 1.0 : a.fileReady());
+      const bool sourceOk = arrangeArg || (builderArg && openPath.empty()) || (useMic ? a.mic && a.inputFrames && a.now() - a.lastInput <= 1.0 : a.fileReady());
       if (!saved || !reported) rc = 2;
       else if (!sourceOk || !a.audioError.empty()) rc = 3;
-      else if (a.lastJobFailed) rc = 4;
+      else if (a.lastJobFailed || (builderPlay && (!a.builderFrames || a.builder.failed()))) rc = 4;
       running = false;
     }
     SDL_RenderPresent(a.renderer);
   }
 
+  a.builder.shutdown();
   if (a.job) a.job->cancelled.store(true);
   if (a.referenceDemo.busy()) a.referenceDemo.worker.wait();
   if (a.job && a.job->thread.joinable()) a.job->thread.join();

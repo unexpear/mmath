@@ -1,0 +1,145 @@
+#include "model_voice.h"
+#include "player_audition.h"
+
+#include <list>
+#include <mutex>
+
+namespace app::music {
+namespace {
+using I = mmathen::PlayerInstrument;
+
+// Keep model pitches within a playable register. A small group of neighboring
+// keys shares one generated attack. Drum keys select different kit pieces.
+struct Register { I instrument; int low, high; };
+constexpr Register registers[] = {
+  {I::Violin,60,84}, {I::Viola,48,72}, {I::Cello,36,66}, {I::DoubleBassArco,30,48},
+  {I::ClassicalGuitar,48,72}, {I::DoubleBassPizz,42,48}, {I::Harp,36,84},
+  {I::Harpsichord,42,78}, {I::ElectricGuitar,42,72}, {I::Piano,30,90},
+  {I::Glockenspiel,72,96}, {I::Celesta,60,84}, {I::TubularBells,48,84},
+  {I::Handbells,48,84}, {I::SnareDrum,0,0}, {I::DrumKit,0,0}, {I::SleighBells,0,0},
+  {I::Flute,66,90}, {I::Clarinet,54,78}, {I::AltoSaxophone,54,72},
+  {I::Trumpet,60,78}, {I::Trombone,48,66}
+};
+constexpr int first = static_cast<int>(Voice::ModelViolin);
+static_assert(std::size(registers) == mmathen::kPlayerInstrumentCount);
+static_assert(std::size(registers) == static_cast<int>(Voice::ModelTrombone) - first + 1);
+
+bool synthesize(const mmathen::PlayerRig& rig, int midi, std::vector<double>& output) {
+  namespace synth = app::audition::detail;
+  constexpr double rate = app::audition::kRate;
+  constexpr double seconds = 1.5;
+  const std::vector<mmathen::PartNote> note{{0.,seconds,midi,80.}};
+  output.assign(static_cast<std::size_t>(seconds*rate), 0.);
+  using F = mmathen::PlayerFamily;
+  switch (rig.family()) {
+    case F::Bowed: case F::Cello:
+      return synth::renderBowed(rig,note,output,nullptr,nullptr);
+    case F::Plucked:
+      if (rig.instrument==I::ClassicalGuitar)
+        return synth::renderGuitar(rig,note,output,seconds,nullptr,nullptr);
+      if (rig.instrument==I::DoubleBassPizz)
+        return synth::renderBassPizz(rig,note,output,nullptr,nullptr);
+      return synth::renderPlucked(rig,note,output,nullptr,nullptr);
+    case F::Struck:
+      if (rig.instrument==I::Piano) {
+        // Player Builder's piano demo adds left-hand chords. Each score
+        // attack must excite just one key, even when building a chord.
+        const auto notes=mmathen::performPiano(synth::expressed(note,rig),rig.struck);
+        if (notes.empty()) return false;
+        const auto speed=mmathen::pianoSpeedFor(rig.struck,notes.front().velocity);
+        auto key=mmathen::PianoNoteVoice::create(midi,speed,mmathen::SampleRateHz{rate},1.0,0.);
+        return key.ok() && std::move(key).value().renderAdd(output.data(),output.size()).ok();
+      }
+      return synth::renderStruck(rig,note,output,nullptr,nullptr);
+    case F::Kit:
+      return synth::renderKit(rig,note,output,nullptr,nullptr);
+    case F::Shaken:
+      return synth::renderSleighNote(rig,note.front(),output);
+    case F::Wind:
+      return synth::renderWind(rig,note,false,output);
+  }
+  return false;
+}
+
+bool normalize(ModelRoot& body, double reference) {
+  auto& samples=body.samples;
+  auto& peak=body.peak;
+  for (const auto v : samples) {
+    if (!std::isfinite(v)) return false;
+    peak=std::max(peak,std::abs(v));
+  }
+  if (peak < 1e-16) return false;
+  // Align breath lead-ins with the beat while retaining the articulation.
+  auto start=std::find_if(samples.begin(),samples.end(),[=](double x){ return std::abs(x)>.005*peak; });
+  if (start-samples.begin()>120) samples.erase(samples.begin(),start-120);
+  if (samples.size()<2400) return false;
+  // Use the same gain as the built-in player for this register, so that
+  // a lighter mallet or pluck also sounds quieter. Limit extreme boosts.
+  const double scale=reference>0 ? std::max(reference,peak*.5) : peak;
+  for (auto& x : samples) x=.75*(x/scale);
+  return true;
+}
+} // namespace
+
+Voice playerVoice(mmathen::PlayerInstrument instrument) {
+  for (std::size_t i=0;i<std::size(registers);++i)
+    if (registers[i].instrument==instrument) return static_cast<Voice>(first+static_cast<int>(i));
+  return Voice::Sine;
+}
+
+bool validPlayer(Voice voice, const PlayerSettings& player) {
+  if (player.empty()) return true;
+  if (!modeled(voice)) return false;
+  const auto fields=mmathen::playerFields(registers[static_cast<int>(voice)-first].instrument);
+  if (player.size()>fields.size()) return false;
+  for (const auto& [key,x] : player) {
+    if (!std::isfinite(x)) return false;
+    const auto f=std::find_if(fields.begin(),fields.end(),[&](const auto& a){return key==a.key;});
+    if (f==fields.end() || (x!=f->defaultValue && mmathen::clampFieldValue(*f,x)!=x)) return false;
+  }
+  return true;
+}
+
+std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player) {
+  if (!modeled(voice) || !validPlayer(voice,player)) return {};
+  const auto reg=registers[static_cast<int>(voice)-first];
+  int root=std::clamp((midi+3)/6*6,reg.low,reg.high);
+  // Avoid using the sharp resonance of the modeled guitar at F#3 as a tuning reference.
+  if (voice==Voice::ModelGuitar && root==54) root=midi<54 ? 48 : 60;
+  if (voice==Voice::ModelKit) root=app::audition::percussion::kitKey(midi);
+  if (voice==Voice::ModelSnare || voice==Voice::ModelSleigh) root=60;
+
+  // Share immutable renders across preview, mix and export workers. No audio
+  // callback enters this cache. Only lookup and publication take the lock.
+  struct Entry {
+    Voice voice;
+    PlayerSettings settings;
+    std::shared_ptr<const ModelRoot> body;
+  };
+  static std::mutex mutex;
+  static std::list<Entry> recent;
+  {
+    std::lock_guard lock(mutex);
+    for (auto it=recent.begin();it!=recent.end();++it) {
+      if (it->voice==voice && it->body->midi==root && it->settings==player) {
+        recent.splice(recent.begin(),recent,it);
+        return recent.front().body;
+      }
+    }
+  }
+  double reference=0;
+  if (!player.empty()) {
+    const auto standard=modelRoot(voice,midi,{});
+    if (!standard || player==mmathen::defaultValues(reg.instrument)) return standard;
+    reference=standard->peak;
+  }
+  const auto rig=mmathen::makePlayer(reg.instrument,player);
+  auto result=std::make_shared<ModelRoot>();
+  result->midi=root;
+  if (!synthesize(rig,root,result->samples) || !normalize(*result,reference)) return {};
+  std::lock_guard lock(mutex);
+  recent.push_front({voice,player,result});
+  if (recent.size()>64) recent.pop_back(); // at most 64 × 1.5 s of mono audio
+  return result;
+}
+} // namespace app::music

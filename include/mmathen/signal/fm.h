@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../core/result.h"
+#include "../math/bessel.h"
 #include "../time/factories.h"
 #include "../time/function.h"
 #include "../units/music_units.h"
@@ -72,7 +73,7 @@ sidebandTable(FrequencyHz carrier, FrequencyHz modulatorRate, double index) {
   std::vector<Sideband> out;
   out.reserve(static_cast<std::size_t>(2 * kmax + 1));
   for (int k = 0; k <= kmax; ++k) {
-    const double jk = std::cyl_bessel_j(k, index);
+    const double jk = cylindrical::j(k, index);
     if (!std::isfinite(jk)) return R::failure(QuantityError::RangeError);
     const double lower = (k % 2 == 0) ? jk : -jk;
     out.push_back(Sideband{FrequencyHz{fc + k * fm}, jk});

@@ -33,10 +33,14 @@ def main():
         for option in ("-h", "--help"):
             usage = subprocess.run([exe, option], check=True, capture_output=True, text=True,
                                    cwd=work, env=offline, timeout=15).stdout
-            if not all(word in usage for word in ("F1", "--arrange", "--symphony", "--capture")):
+            if not all(word in usage for word in ("F1", "--arrange", "--symphony", "--capture", "--builder", "--builder-load")):
                 raise RuntimeError("Terminal help is missing desktop commands")
         for args in (["--unknown"], ["--tab", "wrong"], ["--export", "-h"], ["--shift", "+-2"],
-                     ["--preset", "5z"], ["--method", "unknown"], ["--seek", "later"], ["--capture"],
+                     ["--builder", "unknown"], ["--builder-play", "--arrange"], ["--builder", "--mic"],
+                     ["--players"], ["--builder-load"], ["--builder", "cello", "--builder-load", "Warm"],
+                     ["--players", "players.txt", "--capture", "./players.txt.bak"],
+                     ["--players", "recording.wav", "recording.wav"],
+                     ["--players", "mix.wav", "--export", "mix"], ["--preset", "5z"], ["--method", "unknown"], ["--seek", "later"], ["--capture"],
                      ["--arrange", "--preset", "1"], ["--symphony", "--truepeak"], ["--arrange", "--comp"],
                      ["--mic", "input.wav"], ["--mic", "--export", "mix.wav"],
                      ["--arrange", "--export", "mix", "--capture", "./mix.wav"],
@@ -47,6 +51,27 @@ def main():
         if list(work.iterdir()):
             raise RuntimeError("Checking command-line options created an unexpected file")
         print("Terminal help and invalid argument checks passed", flush=True)
+
+        # A player phrase borrows the playback stream. It must leave the
+        # original track, stream rate and user library intact.
+        library = work / "players.txt"
+        text = "format mmathEn-players 2\nplayer cello Warm\nbowForceScale 0.9\nend\n"
+        library.write_text(text)
+        with wave.open(str(work / "practice.wav"), "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            wav.writeframes(b"\x00\x00" * 44100)
+        data = capture("player", "--players", library.name, "--builder-load", "cello:Warm",
+                       "--builder-play", "practice.wav")
+        if (data.get("builderView") != "1" or data["sourceMode"] != "1" or int(data["builderFrames"]) <= 0
+                or float(data["rate"]) != 44100 or float(data["trackSeconds"]) != 1):
+            raise RuntimeError("A player preview replaced the source recording")
+        data = capture("kit", "--players", library.name, "--builder", "drum_kit", "--builder-play")
+        if data.get("builderView") != "1" or data["sourceMode"] != "0" or int(data["builderFrames"]) <= 0:
+            raise RuntimeError("The drum kit did not render independently of the recording")
+        result = subprocess.run([exe, "--players", library.name, "--builder-load", "Missing", "--capture",
+                                 "missing-player.png"], cwd=work, env=env, timeout=30)
+        if result.returncode != 1 or (work / "missing-player.png").exists() or library.read_text() != text:
+            raise RuntimeError("Missing player was used or library was changed")
 
         # No output should clobber an input, even through a relative path.
         score = work / "draft.mmusic"

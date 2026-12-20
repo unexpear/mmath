@@ -245,4 +245,35 @@ TEST_CASE("Arranged reference notes preserve tuning and reject invalid requests"
   for (int variation : {-1,9})
     CHECK(performanceNote({60,64,67},440,rate,{Voice::Strings},frames,variation).samples.empty());
 }
+TEST_CASE("Modeled notes retune cached roots and distinguish kit keys", "[desktop-tuner][voices][models]") {
+  const Performance harp{Voice::ModelHarp};
+  for (double a4 : {430.,450.}) {
+    const auto note=instrumentTones({69},a4,48000,harp);
+    REQUIRE(note.frames>21600);
+    CHECK(component(note,a4)>2*component(note,440));
+  }
+  const Performance kit{Voice::ModelKit};
+  const auto kick=instrumentTones({60},440,48000,kit);
+  const auto snare=instrumentTones({62},440,48000,kit);
+  const auto crash=instrumentTones({71},440,48000,kit);
+  REQUIRE(kick.frames>0);
+  REQUIRE(snare.frames>0);
+  REQUIRE(crash.frames>0);
+  CHECK(kick.samples!=snare.samples);
+  CHECK(snare.samples!=crash.samples);
+  CHECK(kick.samples==instrumentTones({36},442,48000,kit).samples);
+}
+
+TEST_CASE("Player settings affect dynamics without changing the built-in sound", "[desktop-tuner][voices][models]") {
+  Performance custom{Voice::ModelHarp};
+  const auto standard=instrumentTones({60},440,48000,custom);
+  custom.player={{"velocityScale",.4}};
+  const auto soft=instrumentTones({60},440,48000,custom);
+  REQUIRE(standard.frames>=12000);
+  REQUIRE(soft.frames>=12000);
+  CHECK(energy(soft,0,12000)<.4*energy(standard,0,12000));
+  CHECK(instrumentTones({60},440,48000,{Voice::ModelHarp}).samples==standard.samples);
+  custom.player["velocityScale"]=std::numeric_limits<double>::infinity();
+  CHECK(instrumentTones({60},440,48000,custom).samples.empty());
+}
 }  // namespace

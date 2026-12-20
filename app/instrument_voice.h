@@ -1,6 +1,9 @@
 #pragma once
 
 #include "music_explorer.h"
+#include <map>
+
+namespace mmathen { enum class PlayerInstrument; }
 
 namespace app::music {
 enum class Voice {
@@ -10,7 +13,11 @@ enum class Voice {
   Piccolo, Flute, Oboe, Clarinet, Bassoon,
   Trumpet, Horn, Trombone, Tuba,
   Timpani, Glockenspiel, Xylophone, Marimba, Chimes,
-  Harp, Mandolin, MandolinA50, Mandola, Steel, Nylon, Bass, Ukulele
+  Harp, Mandolin, MandolinA50, Mandola, Steel, Nylon, Bass, Ukulele,
+  ModelViolin, ModelViola, ModelCello, ModelBass, ModelGuitar, ModelPizzBass,
+  ModelHarp, ModelHarpsichord, ModelElectricGuitar, ModelPiano, ModelGlockenspiel,
+  ModelCelesta, ModelChimes, ModelHandbells, ModelSnare, ModelKit, ModelSleigh,
+  ModelFlute, ModelClarinet, ModelAltoSax, ModelTrumpet, ModelTrombone
 };
 struct VoiceInfo { Voice voice; const char* name; };
 inline constexpr VoiceInfo voices[] = {
@@ -29,7 +36,18 @@ inline constexpr VoiceInfo voices[] = {
   {Voice::Xylophone, "Xylophone"}, {Voice::Marimba, "Marimba"}, {Voice::Chimes, "Tubular bells"},
   {Voice::Harp, "Concert harp"}, {Voice::Mandolin, "Mandolin"}, {Voice::MandolinA50, "Mandolin A-50"},
   {Voice::Mandola, "Mandola"}, {Voice::Steel, "Steel guitar"}, {Voice::Nylon, "Nylon guitar"},
-  {Voice::Bass, "Electric bass"}, {Voice::Ukulele, "Tenor ukulele"}
+  {Voice::Bass, "Electric bass"}, {Voice::Ukulele, "Tenor ukulele"},
+  {Voice::ModelViolin, "Model violin"}, {Voice::ModelViola, "Model viola"},
+  {Voice::ModelCello, "Model cello"}, {Voice::ModelBass, "Model double bass"},
+  {Voice::ModelGuitar, "Model nylon guitar"}, {Voice::ModelPizzBass, "Model pizzicato bass"},
+  {Voice::ModelHarp, "Model harp"}, {Voice::ModelHarpsichord, "Model harpsichord"},
+  {Voice::ModelElectricGuitar, "Model electric guitar"}, {Voice::ModelPiano, "Model piano"},
+  {Voice::ModelGlockenspiel, "Model glockenspiel"}, {Voice::ModelCelesta, "Model celesta"},
+  {Voice::ModelChimes, "Model tubular bells"}, {Voice::ModelHandbells, "Model handbells"},
+  {Voice::ModelSnare, "Model snare drum"}, {Voice::ModelKit, "Model drum kit"},
+  {Voice::ModelSleigh, "Model sleigh bells"}, {Voice::ModelFlute, "Model flute"},
+  {Voice::ModelClarinet, "Model clarinet"}, {Voice::ModelAltoSax, "Model alto sax"},
+  {Voice::ModelTrumpet, "Model trumpet"}, {Voice::ModelTrombone, "Model trombone"}
 };
 
 inline constexpr Voice defaultVoice(int instrument) {
@@ -50,11 +68,19 @@ inline constexpr Voice defaultVoice(int instrument) {
 }
 
 inline constexpr const char* sectionNames[] = {"Strings", "Woodwinds", "Brass", "Percussion"};
+// An empty map selects the built-in player. Scores snapshot edited controls
+// by stable field key, independently of the user's saved player library.
+using PlayerSettings = std::map<std::string,double>;
+constexpr bool modeled(Voice v) { return v >= Voice::ModelViolin && v <= Voice::ModelTrombone; }
+Voice playerVoice(mmathen::PlayerInstrument instrument);
+bool validPlayer(Voice voice, const PlayerSettings& values);
+
 struct Performance {
   Voice voice = Voice::Piano;
   float touch = .7f;
   int stepMs = 400;
   std::array<float,4> sections{.9f, .65f, .55f, .35f};
+  PlayerSettings player{};
 };
 
 // Render before taking the playback lock. The audio callback only consumes PCM.

@@ -58,6 +58,20 @@ struct ArrangePanel {
     message.clear();
   }
 
+  bool applyPlayer(mmathen::PlayerInstrument instrument, const PlayerSettings& values) {
+    const Voice voice = playerVoice(instrument);
+    if (!modeled(voice) || !validPlayer(voice, values)) return false;
+    clampSelection();
+    const auto old = score;
+    score.parts[track].voice = voice;
+    score.parts[track].player = values;
+    remember(old);
+    message = "Applied " + std::string(voiceName(voice)) + " to track " + std::to_string(track+1) +
+              ". Save the score to keep these settings.";
+    reveal = true;
+    return true;
+  }
+
   void replace(const Arrangement& next) {
     const auto old = score;
     score = next;
@@ -123,8 +137,14 @@ struct ArrangePanel {
     return tuner::note(cell.root) + (cell.chord >= 0 ? std::string("\n")+names[cell.chord] : "");
   }
 
+  static float soundWidth() {
+    float width = 0;
+    for (const auto& v : voices) width = std::max(width, ui::buttonWidth(v.name));
+    return width + ImGui::GetFrameHeight() + ImGui::GetStyle().ScrollbarSize + 2;
+  }
+
   void trackControls() {
-    const auto width = ui::buttonWidth("24  Woodwind ensemble")+ImGui::GetFrameHeight()+2;
+    const auto width = soundWidth() + ImGui::CalcTextSize("24  ").x;
     ImGui::SetNextItemWidth(width);
     const auto name=[&](int t) { return std::to_string(t+1)+"  "+voiceName(score.parts[t].voice); };
     if (ImGui::BeginCombo("##track",name(track).c_str(),ImGuiComboFlags_HeightLarge)) {
@@ -297,15 +317,25 @@ struct ArrangePanel {
     }
     ui::sameLineIfFits(ui::buttonWidth("Solo"));
     if (ui::button("Solo",score.solo==track)) score.solo=score.solo==track ? -1 : track;
-    if (ImGui::BeginCombo(ui::field("Sound",ui::buttonWidth("Woodwind ensemble")+ImGui::GetFrameHeight()).c_str(),
+    if (ImGui::BeginCombo(ui::field("Sound",soundWidth()).c_str(),
                           voiceName(part.voice),ImGuiComboFlags_HeightLarge)) {
       for (const auto& item : voices) {
+        if (item.voice == Voice::ModelViolin) ImGui::SeparatorText("Physical models");
         const bool here = item.voice == part.voice;
-        if (ImGui::Selectable(item.name, here)) part.voice=item.voice;
+        if (ImGui::Selectable(item.name, here) && !here) {
+          part.voice=item.voice;
+          part.player.clear();
+        }
         if (here) ImGui::SetItemDefaultFocus();
       }
       ImGui::EndCombo();
     }
+    if (!part.player.empty()) {
+      ui::caption("Using Player Builder settings saved with this track.");
+      if (ImGui::Button("Restore built-in player")) part.player.clear();
+    }
+    if (part.voice==Voice::ModelKit)
+      ui::caption("C4 kick, D4 snare, E4 floor tom, F4 and G4 toms, A4 hi-hat, B4 crash.");
     ImGui::SliderInt(ui::field("Level",130*ui::unit(),false).c_str(), &part.level,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
     ui::sameLineIfFits(130*ui::unit()+ui::buttonWidth("Pan"));
     ImGui::SliderInt(ui::field("Pan",130*ui::unit(),false).c_str(), &part.pan,-100,100,"%+d",ImGuiSliderFlags_AlwaysClamp);

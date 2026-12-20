@@ -20,6 +20,10 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
   explore a 24-part score. [Northwind](examples/arrangements/Northwind.mmusic),
   [First Light](examples/arrangements/First-Light.mmusic) and
   [Orchard Reel](examples/arrangements/Orchard-Reel.mmusic) are also editable.
+- **Mix recorded and modeled sounds** in [Copper and Cedar](examples/arrangements/Copper-and-Cedar.mmusic).
+  In **Arrange**, select a part. Open **Player Builder**, choose a player,
+  adjust a setting and select **Use on track**. The 58 sound choices include
+  22 physical models, the recorded instruments, ensembles and a pure tone.
 - **Practice** with **Play piano**, or choose **Music & tuner** and
   select your instrument. Enable **Microphone** for live tuning.
 - **Edit a recording** by opening a WAV or choosing **Play demo**.
@@ -52,3 +56,11 @@ The [documentation index](docs/README.md) covers the music theory,
 signal processing and validation work. See the
 [desktop implementation notes](docs/37-d22-d30-desktop-app.md) for
 audio routing, capture options and regression checks.
+
+For Linux release packaging see [the release builder](tools/linux/linux-release.sh).
+Run it with `--help` for the supported formats and base release requirements.
+
+## License
+MIT — see [LICENSE](LICENSE). Third-party components are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); music sources, reference
+recordings, and the few CC BY-SA data files are listed in [SOURCES.md](SOURCES.md).

@@ -328,8 +328,10 @@ from the selected bar. Press **Stop** or Space to end playback. An
 underlying recording resumes after the mix. Press **Play mix** again to
 hear edits made during playback.
 
-**Save** writes an editable `.mmusic` score in version 2. Version 1
-scores still open. Save to a new filename if you need a copy for older
+**Save** uses version 3 when a track uses a model and version 2 otherwise.
+Versions 1 and 2 still open. Each version 3 track includes a field count after
+its event count, followed by quoted player keys and numeric values.
+See the [Player Builder guide](desktop-guide.md#use-player-builder). Save to a new filename if you need a copy for older
 versions of MMathEn. **Export WAV** renders all active bars once at
 48 kHz in 24-bit stereo with A4 at 440 Hz. It uses the score's mix,
 including mute and solo. The rehearsal range, loop, listening volume,
@@ -344,7 +346,13 @@ build/mmathen_app examples/arrangements/River-Suite.mmusic --export River-Suite.
 
 Use `python3 tools/real_audio/check_arrangements.py --exe build/mmathen_app`
 to verify these renders, the legacy score format, the final eighth note
-of a 320-second score and recovery after an invalid file.
+of a 320-second score, the mixed-engine example and recovery after an invalid file.
+
+Run `python3 tools/real_audio/check_builder_audio.py --exe build/mmathen_app`
+to check all 22 Player Builder previews and mute. The test records the
+output from SDL's disk driver in a temporary directory. It checks for
+distinct attacks and finite samples within the output range without
+using a physical audio device.
 
 ### Exporting a clip
 

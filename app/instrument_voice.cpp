@@ -1,4 +1,5 @@
 #include "instrument_voice.h"
+#include "model_voice.h"
 
 #include <cstdint>
 
@@ -10,7 +11,12 @@ extern const std::uint64_t frames;
 
 namespace {
 constexpr int bankRate = 24000;
-struct Recording { Voice voice; int midi, start, frames; };
+struct Recording {
+  Voice voice;
+  int midi, start, frames;
+  const double* synthesized = nullptr;
+  int rate() const { return synthesized ? 48000 : bankRate; }
+};
 constexpr Recording recordings[] = {
 #include "samples/index.inc"
 };
@@ -26,6 +32,7 @@ const Recording* nearest(Voice voice, int midi) {
 
 double sample(const Recording& r, int frame) {
   if (frame < 0 || frame >= r.frames) return 0;
+  if (r.synthesized) return r.synthesized[frame];
   const int i = r.start + frame;
   const auto word = bank::samples[i / 4];
   return static_cast<std::int16_t>(word >> (16 * (3 - i % 4))) / 32768.0;
@@ -67,10 +74,13 @@ struct Envelope {
 
 Envelope envelope(Voice voice) {
   switch (voice) {
+    case Voice::ModelViolin: case Voice::ModelViola: case Voice::ModelCello: case Voice::ModelBass:
     case Voice::Violin: case Voice::Violins: case Voice::Viola:
     case Voice::Cello: case Voice::DoubleBass: return {.018, .155, .055};
+    case Voice::ModelFlute: case Voice::ModelClarinet: case Voice::ModelAltoSax:
     case Voice::Piccolo: case Voice::Flute: case Voice::Oboe:
     case Voice::Clarinet: case Voice::Bassoon: return {.009, .075, .042};
+    case Voice::ModelTrumpet: case Voice::ModelTrombone:
     case Voice::Trumpet: case Voice::Horn:
     case Voice::Trombone: case Voice::Tuba: return {.006, .105, .036};
     default: return {0, .16, 0};
@@ -80,8 +90,8 @@ Envelope envelope(Voice voice) {
 // Some recorded attacks take several hundred milliseconds to speak. Keep
 // enough of the original bow or breath for the requested note length.
 int attackStart(const Recording& r, int lead) {
-  constexpr int block = bankRate / 100;
-  for (int start = 0; start + block <= std::min(r.frames,bankRate / 2); start += block) {
+  const int block = r.rate() / 100;
+  for (int start = 0; start + block <= std::min(r.frames,r.rate() / 2); start += block) {
     double energy = 0;
     for (int i = start; i < start + block; ++i) {
       const double v = sample(r,i);
@@ -132,11 +142,11 @@ double ease(double t) { return t*t*(3-2*t); }
 int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, double touch,
              int start, int length, double gain, bool arranged, int variation) {
   const double rate = out.rate.value();
-  const double stride = bankRate / rate * (a4 / 440.0) * std::exp2((midi - r.midi) / 12.0);
+  const double stride = r.rate() / rate * (a4 / 440.0) * std::exp2((midi - r.midi) / 12.0);
   length = std::min(length, static_cast<int>(out.frames)-start);
   if (length < 3) return 0;
   const auto shape = envelope(r.voice);
-  const bool sustain = arranged && shape.swell > 0;
+  const bool sustain = (arranged || r.synthesized) && shape.swell > 0;
   // Deterministic changes to the attack, level and brightness keep repeated
   // notes distinct without shifting their pitch or moving their beat.
   constexpr double takes[] = {0, .55, -.85, .3, -.45, .95, -.2, .7, -.65};
@@ -147,7 +157,7 @@ int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, dou
     const double lead = std::min(.09*rate,.22*length) * (1-.16*accent);
     offset = attackStart(r,static_cast<int>(lead*stride));
   }
-  if (variation) offset += static_cast<int>((1+accent)*bankRate*(sustain ? .004 : .0007));
+  if (variation) offset += static_cast<int>((1+accent)*r.rate()*(sustain ? .004 : .0007));
   const int available = static_cast<int>((r.frames-offset)/stride);
   const double period = rate/frequency;
   // A short recording must still fit the overlap and the phase search.
@@ -278,6 +288,16 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
     const int length = arpeggiate && !last ? interval + frames(.42) : duration - start;
     const auto part = [&](Voice voice, int pitch, double level, double delay) {
       if (level == 0) return true;
+      if (modeled(voice)) {
+        const auto body=modelRoot(voice,pitch,p.player);
+        if (!body) return false;
+        const Recording source{voice,body->midi,0,static_cast<int>(body->samples.size()),body->samples.data()};
+        const bool drums=voice==Voice::ModelKit || voice==Voice::ModelSnare || voice==Voice::ModelSleigh;
+        const int count=playNote(out,source,drums ? body->midi : pitch,drums ? 440. : a4,
+                                 p.touch,start,length,gain,arranged,variation);
+        if (count) rendered=std::max(rendered,start+count);
+        return count>0;
+      }
       const auto* r = nearest(voice, pitch);
       if (!r || static_cast<std::uint64_t>(r->start + r->frames) > bank::frames) return false;
       const int offset = frames(delay);

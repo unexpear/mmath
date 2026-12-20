@@ -70,7 +70,7 @@ bool Arrangement::valid() const {
       tracks() > maxParts || solo < -1 || solo >= tracks() ||
       humanize < 0 || humanize > 100 || hall < 0 || hall > 100) return false;
   for (const auto& part : parts) {
-    if (!*voiceName(part.voice) || part.level < 0 || part.level > 100 ||
+    if (!*voiceName(part.voice) || !validPlayer(part.voice,part.player) || part.level < 0 || part.level > 100 ||
         part.pan < -100 || part.pan > 100) return false;
     for (int t=0; t<maxBeats*2; ++t) {
       const auto& beat = part.at(t);
@@ -155,18 +155,26 @@ Arrangement exampleArrangement() {
 // V1 always contains four tracks with sixteen quarter-note entries each.
 // V2 uses sparse eighth-note positions and preserves material beyond the
 // current playback length, including style choices on otherwise empty beats.
+// Only scores with physical models need V3. Append the number of settings
+// after each track's cell count, then its player field keys and values.
 bool saveArrangement(const Arrangement& score, const std::string& path) {
   ExportFile file;
   if (!score.valid() || !file.prepare(path)) return false;
   std::ofstream out(file.path());
   out.imbue(std::locale::classic());
-  out << "MMathEn-2 " << score.bpm << ' ' << score.bars << ' ' << score.solo << ' '
+  const bool models=std::any_of(score.parts.begin(),score.parts.end(),[](const auto& p){return modeled(p.voice);});
+  out << (models ? "MMathEn-3 " : "MMathEn-2 ") << score.bpm << ' ' << score.bars << ' ' << score.solo << ' '
       << score.tracks() << ' ' << score.humanize << ' ' << score.hall << '\n';
   for (const auto& part : score.parts) {
     int count = 0;
     for (int t=0; t<maxBeats*2; ++t) if (part.at(t)!=Beat{}) ++count;
     out << std::quoted(voiceName(part.voice)) << ' ' << part.level << ' ' << part.pan
-        << ' ' << part.muted << ' ' << count << '\n';
+        << ' ' << part.muted << ' ' << count;
+    if (models) {
+      out << ' ' << part.player.size() << std::setprecision(std::numeric_limits<double>::max_digits10);
+      for (const auto& [key,value] : part.player) out << ' ' << std::quoted(key) << ' ' << value;
+    }
+    out << '\n';
     for (int t=0; t<maxBeats*2; ++t) {
       const auto& b=part.at(t);
       if (b!=Beat{}) out << t << ' ' << b.root << ' ' << b.chord << ' ' << b.length << ' '
@@ -187,11 +195,12 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
   std::string name;
   if (!(in >> name >> score.bpm >> score.bars >> score.solo)) return {};
   const bool legacy = name=="MMathEn-1";
+  const bool models = name=="MMathEn-3";
   if (legacy) {
     if (score.bars>4) return {};
   } else {
     int count;
-    if (name!="MMathEn-2" || !(in >> count >> score.humanize >> score.hall) ||
+    if ((!models && name!="MMathEn-2") || !(in >> count >> score.humanize >> score.hall) ||
         count<1 || count>maxParts) return {};
     score.parts.resize(count);
   }
@@ -203,6 +212,15 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
     part.voice = item->voice;
     int count = 16;
     if (!legacy && (!(in >> count) || count<0 || count>2*maxBeats)) return {};
+    if (models) {
+      int settings=0;
+      if (!(in >> settings) || settings<0 || settings>128) return {};
+      for (int j=0;j<settings;++j) {
+        std::string key;
+        double value;
+        if (!(in >> std::quoted(key) >> value) || !part.player.emplace(key,value).second) return {};
+      }
+    } else if (modeled(part.voice)) return {};
     std::array<bool,2*maxBeats> present{};
     for (int j=0; j<count; ++j) {
       int tick = j*2;
@@ -273,13 +291,15 @@ struct NoteCache {
   using Key=std::tuple<int,int,int,int,int>;
   std::map<Key,std::vector<double>> notes;
   std::size_t bytes=0;
-  const std::vector<double>& get(Voice voice, Beat beat, int frames, int take, double a4, int rate) {
+  const std::vector<double>& get(const Part& part, Beat beat, int frames, int take, double a4, int rate) {
     const Key key{beat.root,beat.chord,beat.touch,frames,take};
     if (auto it=notes.find(key); it!=notes.end()) return it->second;
     // Bound history for large projects. Keeping only one part at a time
     // also makes the cache independent of other tracks' mix settings.
     if (bytes>16*1024*1024) { notes.clear(); bytes=0; }
-    auto wav=performanceNote(beatNotes(beat),a4,rate,{voice,beat.touch*.01f},frames,take);
+    Performance performance{part.voice,beat.touch*.01f};
+    performance.player=part.player;
+    auto wav=performanceNote(beatNotes(beat),a4,rate,performance,frames,take);
     bytes+=wav.samples.capacity()*sizeof(double);
     return notes.emplace(key,std::move(wav.samples)).first->second;
   }
@@ -340,7 +360,7 @@ WavData renderArrangement(const Arrangement& score, double a4, int rate,
         length=std::min({length,rate*10,frames-offset});
         if (length<2 || offset+length<=0) continue;
         const int take=(score.humanize || tremolo) && part.voice!=Voice::Sine ? (phase+n*3)%8+1 : 0;
-        const auto& samples=cache.get(part.voice,cell,length,take,a4,rate);
+        const auto& samples=cache.get(part,cell,length,take,a4,rate);
         if (samples.empty()) return {};
         const int count=std::min(length,static_cast<int>(samples.size()));
         const double emphasis=(cell.style==Accent ? 1.20 : 1.0) * (n%2 ? .84 : 1.0) *

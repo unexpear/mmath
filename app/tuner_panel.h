@@ -101,6 +101,7 @@ struct Panel {
           case music::Voice::Trumpet: ImGui::SeparatorText("Brass"); break;
           case music::Voice::Timpani: ImGui::SeparatorText("Percussion"); break;
           case music::Voice::Harp: ImGui::SeparatorText("Plucked strings"); break;
+          case music::Voice::ModelViolin: ImGui::SeparatorText("Physical models"); break;
           default: break;
         }
         const bool chosen = item.voice == performance.voice;

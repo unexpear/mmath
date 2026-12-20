@@ -12,6 +12,7 @@ to your work. The **A−** and **A+** buttons change text size across the app.
 | Write a melody | [Make your first score](#make-your-first-score) |
 | Build up an orchestra | [Add parts and rehearse](#add-parts-and-rehearse) |
 | Save my work or share audio | [Choose the right file](#choose-the-right-file) |
+| Customize an instrument | [Use Player Builder](#use-player-builder) |
 | Play the piano or tune a string | [Play and tune](#play-and-tune) |
 | Loop, clean up or slow down a WAV | [Work with a recording](#work-with-a-recording) |
 | Learn the controls | [Keyboard shortcuts](#keyboard-shortcuts) |
@@ -120,6 +121,59 @@ folder. Ubuntu and Arch packages place the examples under
 `/usr/share/doc/mmathen/arrangements`. Inside the Flatpak they are under
 `/app/share/doc/mmathen/arrangements`. Save edits in your own Music folder.
 
+## Use Player Builder
+
+**Sound** includes 36 existing choices and 22 more that start with **Model**.
+The recorded voices use real performances, including two mandolins and
+a mandola. The models simulate elements such as a bow, a reed or a
+vibrating drumhead. Both kinds can play together in a score.
+
+1. In **Arrange**, select the track you want to change. Try opening
+   [Copper and Cedar](../examples/arrangements/Copper-and-Cedar.mmusic)
+   to hear a modeled sax, cello and drum kit with recorded mandolin, piano
+   and bass.
+2. Open **Player Builder** and choose **Cello**. Move **Bow pressure** and
+   press **Compare**. Listen for the built-in player first and your version
+   after a short gap. Use **Stop** to end the preview. An open recording
+   stays in place. The first preview may take a moment to render.
+3. Choose **Use on track**. The selected part keeps its notes and mix.
+   Press **Space** to hear it, or **Ctrl+Z** to reverse the change.
+4. Choose **Save** in Arrange to keep those settings with the score.
+   Later edits to the player library leave your score unchanged.
+   To change that part again, apply the edited player to the track.
+
+The arranger generates and reuses model notes for nearby pitches. Its grid
+sets the entrances, note lengths and articulations. Player Builder can also
+demonstrate phrase-level effects such as continuous fatigue. These effects
+can differ from notes played on the grid.
+
+### Play the drum kit
+
+On **Model drum kit**, try the seven white keys from C4 through B4 in order.
+They play kick, snare, floor tom, middle tom, high tom, closed hi-hat and
+crash. The black keys D♯, G♯ and A♯ open the hi-hat. The same layout repeats
+in other octaves, with standard drum pitches taking priority. The desktop
+uses fast models of drum and cymbal resonances for interactive playback.
+
+### Keep and share players
+
+Under **My players**, give a player a name and select **Save**. Choose it
+and press **Load** to use it later. **Export** writes a single `.mmplayer`
+file. **Import** reads player files and offers choices if names clash.
+On a narrow window use the **Shape player** and **My players** buttons
+to switch panels. If you close the app after editing both a player and
+a score, check the prompt before discarding either.
+
+On Linux the default library is `$XDG_CONFIG_HOME/mmathEn/players.txt` or
+`~/.config/mmathEn/players.txt`. The previous library is kept as
+`players.txt.bak`. To try a separate collection or preview a particular
+instrument from the terminal, use
+
+```sh
+mmathen --builder drum_kit --builder-play
+mmathen --players ./players.txt --builder-load "cello:Warm"
+```
+
 ## Choose the right file
 
 | Goal | What to use |
@@ -131,8 +185,9 @@ folder. Ubuntu and Arch packages place the examples under
 
 Keep both the score and the WAV if you want to edit the music later.
 Open a score with **Open score**, **Arrange → Open** or drag it onto the
-window. Version 1 scores still open. New saves use version 2, so use a
-different filename if you need the original in an older app.
+window. Versions 1 and 2 still open. Scores with modeled parts use version 3,
+including a copy of each part's player settings. Other scores save as version 2.
+Keep a separate copy for older apps or export a WAV for listening.
 
 Drop one file at a time. If the current score has unsaved changes, choose
 **Save and open** to save your draft first. **Cancel** keeps you in the

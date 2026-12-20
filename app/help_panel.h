@@ -18,6 +18,7 @@ struct Panel {
 
   static const char* destination(int topic) {
     switch (topic) {
+      case Builder: return "Go to Player Builder";
       case Playback: return "Go to Analyzer";
       case Equalizer: return "Go to EQ";
       case Dynamics: return "Go to Dynamics";
