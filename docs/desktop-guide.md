@@ -128,10 +128,9 @@ The recorded voices use real performances, including two mandolins and
 a mandola. The models simulate elements such as a bow, a reed or a
 vibrating drumhead. Both kinds can play together in a score.
 
-1. In **Arrange**, select the track you want to change. Try opening
-   [Copper and Cedar](../examples/arrangements/Copper-and-Cedar.mmusic)
+1. Open **Copper-and-Cedar.mmusic** from the **arrangements** folder
    to hear a modeled sax, cello and drum kit with recorded mandolin, piano
-   and bass.
+   and bass. In **Arrange**, select the track you want to change.
 2. Open **Player Builder** and choose **Cello**. Move **Bow pressure** and
    press **Compare**. Listen for the built-in player first and your version
    after a short gap. Use **Stop** to end the preview. An open recording
