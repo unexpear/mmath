@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <numeric>
 
 namespace {
@@ -144,6 +145,24 @@ TEST_CASE("Arrangement export publishes a stereo WAV only after a successful ren
   for (std::size_t i=0;i<wav.samples.size();++i)
     error=std::max(error,std::abs(wav.samples[i]-mix.samples[i]));
   CHECK(error<2e-7);
+  CHECK(fs::remove(file));
+}
+
+TEST_CASE("Overloaded or non-finite mixes cannot replace a good export", "[arrange]") {
+  const std::string file="test-invalid-mix.wav";
+  REQUIRE_FALSE(fs::exists(file));
+  std::ofstream(file)<<"old";
+  auto mix=renderArrangement(exampleArrangement(),440,48000,running,{0,1});
+  REQUIRE(mix.frames>8192);
+  for (double invalid : {1.01,-1.01,std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::infinity()}) {
+    CAPTURE(invalid);
+    // Put the error after the first write, on the right channel.
+    mix.samples.back()=invalid;
+    app::ExportFile output;
+    CHECK_FALSE(stageArrangement(mix,file,output));
+    CHECK(fs::file_size(file)==3);
+  }
   CHECK(fs::remove(file));
 }
 
@@ -334,6 +353,102 @@ TEST_CASE("Mixed scores preserve player snapshots and sampled voices", "[arrange
   for (const auto* fields : {"-1","129","1 unknown 0","1 bowForceScale 99",
                              "1 bowForceScale nan","2 bowForceScale 1 bowForceScale 1"}) {
     std::ofstream(file)<<"MMathEn-3 120 1 -1 1 0 0\n\"Model violin\" 80 0 0 0 "<<fields<<"\n";
+    CHECK_FALSE(openArrangement(file));
+  }
+  CHECK(fs::remove(file));
+}
+
+TEST_CASE("A modeled player and a recording share the beat grid and retain independent levels", "[arrange][models]") {
+  Arrangement score;
+  score.bars=1;
+  score.bpm=120;
+  score.parts.resize(2);
+  score.parts[0]={Voice::Violin,65,-100};
+  score.parts[1]={Voice::ModelViolin,65,100};
+  score.parts[1].player={{"bowForceScale",1.25}};
+  for (auto& part:score.parts) part.at(1)={67,-1,1};
+  auto render=[&]{ return renderArrangement(score,440,48000,running); };
+  const auto together=render();
+  REQUIRE(together.frames==96000);
+  const auto recorded=together.channel(0), modeledPart=together.channel(1);
+  CHECK(recorded!=modeledPart);
+  for (int t=0;t<2;++t) {
+    CAPTURE(t);
+    score.solo=t;
+    const auto solo=render();
+    REQUIRE(solo.frames==together.frames);
+    const auto sounding=solo.channel(t), silent=solo.channel(1-t);
+    CHECK(sounding==together.channel(t));
+    CHECK(std::all_of(silent.begin(),silent.end(),[](double x){return x==0;}));
+    CHECK(std::all_of(sounding.begin(),sounding.begin()+12000,[](double x){return x==0;}));
+    CHECK(std::any_of(sounding.begin()+12000,sounding.begin()+36000,[](double x){return std::abs(x)>.005;}));
+    CHECK(std::all_of(sounding.begin()+36000,sounding.end(),[](double x){return x==0;}));
+  }
+  score.solo=-1;
+  score.parts[1].player.clear();
+  const auto reset=render();
+  REQUIRE(reset.frames==together.frames);
+  CHECK(reset.channel(0)==recorded);
+  CHECK(reset.channel(1)!=modeledPart);
+}
+
+TEST_CASE("A full mixed orchestra peaks safely on the final eighth of a 64-bar score", "[arrange][models]") {
+  Arrangement score;
+  score.bars=maxBars;
+  score.parts.resize(maxParts);
+  score.bpm=120;
+  for (int i=0;i<score.tracks();++i) {
+    auto& part=score.parts[i];
+    part={i%2 ? Voice::ModelHarp : Voice::Mandolin,100,i%2 ? 100 : -100};
+    part.at(2*maxBeats-1)={67,-1,0,100,Accent};
+  }
+  const auto mix=renderArrangement(score,440,48000,running,{maxBars-1,maxBars});
+  REQUIRE(mix.frames==96000);
+  double peak=0;
+  for (int channel=0;channel<2;++channel) {
+    const auto samples=mix.channel(channel);
+    const auto start=samples.end()-12000;
+    CHECK(std::all_of(samples.begin(),start,[](double v){return v==0;}));
+    CHECK(std::all_of(start,samples.end(),[](double v){return std::isfinite(v);}));
+    CHECK(std::any_of(start,samples.end(),[](double v){return std::abs(v)>.01;}));
+    for (auto i=start;i!=samples.end();++i) peak=std::max(peak,std::abs(*i));
+    CHECK(samples.back()==0);
+  }
+  CHECK(std::abs(peak-.8)<1e-12);
+}
+TEST_CASE("Automatic parts save their source and keep the editable player in a mixed score", "[arrange][models][auto]") {
+  const std::string file="test-automatic-track.mmusic";
+  REQUIRE_FALSE(fs::exists(file));
+  Arrangement score;
+  score.parts.resize(3);
+  score.bars=1;
+  auto& first=score.parts[0];
+  first.voice=Voice::Violin;
+  first.automatic=true;
+  first.player={{"bowForceScale",1.25}};
+  first.beats[0]={55,-1,1,66};
+  first.beats[1]={60,-1,1,74};
+  score.parts[1].voice=Voice::MandolinA50;
+  score.parts[1].beats[2]={62,-1,1,65};
+  score.parts[2].voice=Voice::ModelKit;
+  score.parts[2].beats[3]={60,-1,1,80};
+  REQUIRE(score.valid());
+  const auto mix=renderArrangement(score,440,24000,running);
+  REQUIRE(mix.frames>0);
+  REQUIRE(saveArrangement(score,file));
+  const auto again=openArrangement(file);
+  REQUIRE(again==score);
+  CHECK(renderArrangement(*again,440,24000,running).samples==mix.samples);
+  // Auto and Recording retain custom controls for the next switch to Player.
+  first.player.clear();
+  CHECK(renderArrangement(score,440,24000,running).samples==mix.samples);
+  first.automatic=false;
+  CHECK(renderArrangement(score,440,24000,running).samples!=mix.samples);
+  first.automatic=true;
+  first.voice=Voice::ModelViolin;
+  CHECK_FALSE(score.valid());
+  for (const char* bad : {"Auto Mandolin", "Auto Model violin", "Auto Pure tone", "Auto Auto Flute"}) {
+    std::ofstream(file)<<"MMathEn-3 120 1 -1 1 0 0\n\""<<bad<<"\" 80 0 0 0 0\n";
     CHECK_FALSE(openArrangement(file));
   }
   CHECK(fs::remove(file));

@@ -8,7 +8,7 @@
 
 namespace app::music {
 struct ArrangePanel {
-  enum class Action { None, Play, Stop, Listen, Save, Open, Export };
+  enum class Action { None, Play, Stop, Listen, Save, Open, Export, EditPlayer };
   Arrangement score = exampleArrangement(), saved = score;
   std::deque<Arrangement> undo, redo;
   int track = 0, tick = 0;
@@ -62,12 +62,18 @@ struct ArrangePanel {
     const Voice voice = playerVoice(instrument);
     if (!modeled(voice) || !validPlayer(voice, values)) return false;
     clampSelection();
+    auto& part=score.parts[track];
+    if (part.voice==voice && samePlayer(voice,part.player,values)) {
+      message="Track "+std::to_string(track+1)+" already uses these player settings.";
+      return true;
+    }
     const auto old = score;
-    score.parts[track].voice = voice;
-    score.parts[track].player = values;
+    part.voice = voice;
+    part.automatic = false;
+    part.player = values;
     remember(old);
     message = "Applied " + std::string(voiceName(voice)) + " to track " + std::to_string(track+1) +
-              ". Save the score to keep these settings.";
+              ". Save the score to keep this sound. My players is saved separately.";
     reveal = true;
     return true;
   }
@@ -146,7 +152,7 @@ struct ArrangePanel {
   void trackControls() {
     const auto width = soundWidth() + ImGui::CalcTextSize("24  ").x;
     ImGui::SetNextItemWidth(width);
-    const auto name=[&](int t) { return std::to_string(t+1)+"  "+voiceName(score.parts[t].voice); };
+    const auto name=[&](int t) { return std::to_string(t+1)+"  "+trackSound(score.parts[t]); };
     if (ImGui::BeginCombo("##track",name(track).c_str(),ImGuiComboFlags_HeightLarge)) {
       for (int t=0;t<score.tracks();++t) {
         if (ImGui::Selectable(name(t).c_str(),track==t)) { track=t; reveal=true; }
@@ -161,7 +167,11 @@ struct ArrangePanel {
       ImGui::EndDisabled();
       return clicked;
     };
-    if (action("Add track",score.tracks()<maxParts) && score.addTrack(track,false)) { ++track; reveal=true; }
+    if (action("Add track",score.tracks()<maxParts) && score.addTrack(track,false)) {
+      ++track;
+      score.parts[track].automatic=true;
+      reveal=true;
+    }
     if (action("Duplicate",score.tracks()<maxParts) && score.addTrack(track,true)) { ++track; reveal=true; }
     if (action("Up",track>0) && score.moveTrack(track,track-1)) { --track; reveal=true; }
     if (action("Down",track+1<score.tracks()) && score.moveTrack(track,track+1)) { ++track; reveal=true; }
@@ -254,7 +264,7 @@ struct ArrangePanel {
         const auto c=colorFor(t);
         const bool audible=score.audible(t);
         ImGui::PushStyleColor(ImGuiCol_Text,audible ? c : ui::muted);
-        std::string name=std::to_string(t+1)+"  "+voiceName(part.voice);
+        std::string name=std::to_string(t+1)+"  "+trackSound(part);
         if (ImGui::Button(name.c_str(),{nameWidth,height})) track=t;
         ImGui::PopStyleColor();
         if (track==t) {
@@ -292,7 +302,7 @@ struct ArrangePanel {
           }
           if (playing==i) draw->AddLine({a.x,b.y-1},{b.x,b.y-1},IM_COL32_WHITE,3);
           if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s  /  Bar %d, beat %d%s\n%s  %s  %s",voiceName(part.voice),i/8+1,1+i%8/2,
+            ImGui::SetTooltip("%s  /  Bar %d, beat %d%s\n%s  %s  %s",trackSound(part),i/8+1,1+i%8/2,
                               i%2 ? " &" : "",cell.root ? tuner::note(cell.root).c_str() : "No attack",
                               cell.chord>=0 && cell.root ? qualities[cell.chord].name : "",
                               cell.root ? styles[cell.style] : "");
@@ -307,7 +317,25 @@ struct ArrangePanel {
     ImGui::PopStyleVar(2);
   }
 
-  void mixer() {
+  static const char* instrumentName(Voice v) {
+    if (const auto* pair=voicePair(v)) return pair->name;
+    switch (v) {
+      case Voice::ModelHarpsichord: return "Harpsichord";
+      case Voice::ModelElectricGuitar: return "Electric guitar";
+      case Voice::ModelCelesta: return "Celesta";
+      case Voice::ModelHandbells: return "Handbells";
+      case Voice::ModelSnare: return "Snare drum";
+      case Voice::ModelKit: return "Drum kit";
+      case Voice::ModelSleigh: return "Sleigh bells";
+      case Voice::ModelAltoSax: return "Alto saxophone";
+      default: return voiceName(v);
+    }
+  }
+  static const char* trackSound(const Part& part) {
+    return part.automatic || !voicePair(part.voice) ? instrumentName(part.voice) : voiceName(part.voice);
+  }
+
+  void mixer(Action& action, bool busy) {
     auto& part = score.parts[track];
     ImGui::TextColored(colorFor(track),"TRACK %d",track+1);
     ui::sameLineIfFits(ui::buttonWidth("Mute"));
@@ -317,21 +345,44 @@ struct ArrangePanel {
     }
     ui::sameLineIfFits(ui::buttonWidth("Solo"));
     if (ui::button("Solo",score.solo==track)) score.solo=score.solo==track ? -1 : track;
+    const auto* current=voicePair(part.voice);
     if (ImGui::BeginCombo(ui::field("Sound",soundWidth()).c_str(),
-                          voiceName(part.voice),ImGuiComboFlags_HeightLarge)) {
+                          instrumentName(part.voice),ImGuiComboFlags_HeightLarge)) {
       for (const auto& item : voices) {
-        if (item.voice == Voice::ModelViolin) ImGui::SeparatorText("Physical models");
-        const bool here = item.voice == part.voice;
-        if (ImGui::Selectable(item.name, here) && !here) {
+        const auto* pair=voicePair(item.voice);
+        if (pair && modeled(item.voice)) continue;
+        const bool here = item.voice == (current ? current->recording : part.voice);
+        if (ui::wrappedSelectable(instrumentName(item.voice), here) && !here) {
           part.voice=item.voice;
+          part.automatic=pair!=nullptr;
           part.player.clear();
         }
         if (here) ImGui::SetItemDefaultFocus();
       }
       ImGui::EndCombo();
     }
+    if (const auto* pair=voicePair(part.voice)) {
+      const bool section=pair->recording==Voice::Cello || pair->recording==Voice::Viola;
+      const char* options[]={"Auto",section ? "Section" : "Recording",section ? "Solo player" : "Player"};
+      int source=part.automatic ? 0 : modeled(part.voice) ? 2 : 1;
+      if (ImGui::Combo(ui::field("Source",ui::comboWidth(options),false).c_str(),&source,options,3)) {
+        part.automatic=source==0;
+        part.voice=source==2 ? pair->model : pair->recording;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Auto chooses by pitch and decay, blending compatible sounds.\n"
+                          "Choose a single source to hear it on its own.");
+      ui::sameLineIfFits(ui::buttonWidth("Edit player..."));
+    }
+    if (modeled(part.model())) {
+      ImGui::BeginDisabled(busy);
+      if (ImGui::Button("Edit player...")) action=Action::EditPlayer;
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open this track in Player Builder. Use on track applies the edits.");
+    }
     if (!part.player.empty()) {
-      ui::caption("Using Player Builder settings saved with this track.");
+      ui::caption(modeled(part.voice) ? "Using this track's player settings." :
+                  "Custom settings kept. Select the player source to hear them.");
       if (ImGui::Button("Restore built-in player")) part.player.clear();
     }
     if (part.voice==Voice::ModelKit)
@@ -455,6 +506,7 @@ struct ArrangePanel {
     if (button("Blank",!rendering)) {
       score=Arrangement{};
       score.parts.resize(1);
+      score.parts[0].automatic=true;
       resetSelection();
       message.clear();
       if (preview) action=Action::Stop;
@@ -490,7 +542,7 @@ struct ArrangePanel {
     const float width=ImGui::GetContentRegionAvail().x;
     const bool side=width>880*ui::unit();
     const auto flags=ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize;
-    if (ImGui::BeginChild("mixer",{side ? width*.35f : 0,0},flags)) mixer();
+    if (ImGui::BeginChild("mixer",{side ? width*.35f : 0,0},flags)) mixer(action,rendering);
     ImGui::EndChild();
     if (side) ImGui::SameLine();
     if (ImGui::BeginChild("beat-editor",{},flags)) editor(action,rendering);
@@ -503,7 +555,7 @@ struct ArrangePanel {
       keys.root=cell.root ? cell.root : 60;
       keyboardLow=detailKeyboardStart(keys.root,selected);
     }
-    const auto text = std::string(voiceName(score.parts[track].voice))+"   /   "+
+    const auto text = std::string(trackSound(score.parts[track]))+"   /   "+
                       (cell.root ? tuner::note(cell.root) : "Choose a pitch")+
                       (cell.chord>=0 && cell.root ? std::string(" ")+qualities[cell.chord].name : "");
     ImGui::TextColored(colorFor(track),"%s",text.c_str());

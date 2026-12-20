@@ -70,7 +70,8 @@ bool Arrangement::valid() const {
       tracks() > maxParts || solo < -1 || solo >= tracks() ||
       humanize < 0 || humanize > 100 || hall < 0 || hall > 100) return false;
   for (const auto& part : parts) {
-    if (!*voiceName(part.voice) || !validPlayer(part.voice,part.player) || part.level < 0 || part.level > 100 ||
+    if (part.automatic && (modeled(part.voice) || !voicePair(part.voice))) return false;
+    if (!*voiceName(part.voice) || !validPlayer(part.model(),part.player) || part.level < 0 || part.level > 100 ||
         part.pan < -100 || part.pan > 100) return false;
     for (int t=0; t<maxBeats*2; ++t) {
       const auto& beat = part.at(t);
@@ -155,20 +156,23 @@ Arrangement exampleArrangement() {
 // V1 always contains four tracks with sixteen quarter-note entries each.
 // V2 uses sparse eighth-note positions and preserves material beyond the
 // current playback length, including style choices on otherwise empty beats.
-// Only scores with physical models need V3. Append the number of settings
-// after each track's cell count, then its player field keys and values.
+// V3 stores model settings and automatic pairs. Prefixing the stable recorded
+// name keeps a legacy recording distinct from an automatic part on reload.
 bool saveArrangement(const Arrangement& score, const std::string& path) {
   ExportFile file;
   if (!score.valid() || !file.prepare(path)) return false;
   std::ofstream out(file.path());
   out.imbue(std::locale::classic());
-  const bool models=std::any_of(score.parts.begin(),score.parts.end(),[](const auto& p){return modeled(p.voice);});
+  const bool models=std::any_of(score.parts.begin(),score.parts.end(),[](const auto& p){
+    return p.automatic || modeled(p.voice) || !p.player.empty();
+  });
   out << (models ? "MMathEn-3 " : "MMathEn-2 ") << score.bpm << ' ' << score.bars << ' ' << score.solo << ' '
       << score.tracks() << ' ' << score.humanize << ' ' << score.hall << '\n';
   for (const auto& part : score.parts) {
     int count = 0;
     for (int t=0; t<maxBeats*2; ++t) if (part.at(t)!=Beat{}) ++count;
-    out << std::quoted(voiceName(part.voice)) << ' ' << part.level << ' ' << part.pan
+    const std::string name=std::string(part.automatic ? "Auto " : "")+voiceName(part.voice);
+    out << std::quoted(name) << ' ' << part.level << ' ' << part.pan
         << ' ' << part.muted << ' ' << count;
     if (models) {
       out << ' ' << part.player.size() << std::setprecision(std::numeric_limits<double>::max_digits10);
@@ -206,6 +210,10 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
   }
   for (auto& part : score.parts) {
     if (!(in >> std::quoted(name) >> part.level >> part.pan >> part.muted)) return {};
+    if (models && name.starts_with("Auto ")) {
+      part.automatic=true;
+      name.erase(0,5);
+    }
     const auto* item = std::find_if(std::begin(voices), std::end(voices),
                                     [&](auto v) { return name == v.name; });
     if (item == std::end(voices)) return {};
@@ -239,13 +247,16 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
 bool stageArrangement(const WavData& audio, const std::string& path, ExportFile& file,
                       const std::atomic<bool>* cancel) {
   if (!audio.frames || audio.channels!=2 || audio.samples.size()/2!=audio.frames ||
-      audio.samples.size()%2 || !file.prepare(path)) return false;
+      audio.samples.size()%2 || (cancel && cancel->load()) || !file.prepare(path)) return false;
   auto wav = WavWriter::open(file.path(),audio.rate,FrameCount{audio.frames},2,24);
   if (!wav.ok()) return false;
   auto writer = std::move(wav).value();
   for (std::size_t i=0; i<audio.frames; i+=8192) {
     if (cancel && cancel->load()) return false;
-    if (!writer.write(audio.samples.data()+2*i, std::min<std::size_t>(8192,audio.frames-i))) return false;
+    // The general WAV writer clamps overloads and replaces non-finite
+    // samples with silence. A finished mix must never need either repair.
+    if (!writer.write(audio.samples.data()+2*i, std::min<std::size_t>(8192,audio.frames-i)) ||
+        writer.overloads()) return false;
   }
   return writer.close().ok();
 }
@@ -298,7 +309,8 @@ struct NoteCache {
     // also makes the cache independent of other tracks' mix settings.
     if (bytes>16*1024*1024) { notes.clear(); bytes=0; }
     Performance performance{part.voice,beat.touch*.01f};
-    performance.player=part.player;
+    performance.automatic=part.automatic;
+    if (modeled(part.voice)) performance.player=part.player;
     auto wav=performanceNote(beatNotes(beat),a4,rate,performance,frames,take);
     bytes+=wav.samples.capacity()*sizeof(double);
     return notes.emplace(key,std::move(wav.samples)).first->second;
@@ -385,7 +397,10 @@ WavData renderArrangement(const Arrangement& score, double a4, int rate,
     }
   }
   double peak=0;
-  for (double v:mix.samples) peak=std::max(peak,std::abs(v));
+  for (double v:mix.samples) {
+    if (!std::isfinite(v)) return {};
+    peak=std::max(peak,std::abs(v));
+  }
   if (!peak || cancel.load()) return {};
   if (peak>.8)
     for (double& v:mix.samples) v*=.8/peak;

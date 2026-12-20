@@ -3157,7 +3157,12 @@ struct App {
   }
 
   void drawBuilder() {
+    if (!e().previewing.load()) builder.playbackEnded();
     builder.draw();
+    if (builder.trackEditCancelled()) {
+      selectView(3);
+      return;
+    }
     if (builder.wantStop()) stopPreview();
     if (auto audio = builder.takeAudio()) {
       const auto frames = audio->mono.size();
@@ -3552,6 +3557,13 @@ struct App {
       case Action::Open: openFileDialog(Pending::OpenScore); break;
       case Action::Export: showDialog(Pending::ExportMix,wav); break;
       case Action::Listen: startMix({},true); break;
+      case Action::EditPlayer: {
+        const auto& part=arrangement.score.parts[arrangement.track];
+        if (app::music::modeled(part.model()) &&
+            builder.editTrack(app::music::playerInstrument(part.model()),part.player)) selectView(4);
+        else arrangement.message="Could not open the track in Player Builder.";
+        break;
+      }
       case Action::None: break;
     }
   }

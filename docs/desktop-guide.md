@@ -123,18 +123,31 @@ folder. Ubuntu and Arch packages place the examples under
 
 ## Use Player Builder
 
-**Sound** includes 36 existing choices and 22 more that start with **Model**.
-The recorded voices use real performances, including two mandolins and
-a mandola. The models simulate elements such as a bow, a reed or a
-vibrating drumhead. Both kinds can play together in a score.
+In **Arrange**, choose one instrument under **Sound**. The menu groups
+14 pairs of recorded and modeled sounds. You only need one track for each
+part. The two mandolins, mandola, ensembles and other distinct sounds
+remain separate choices.
+
+**Auto** is the starting point for a new paired instrument. It selects
+the lead sound for each note, even in a chord. When tuning and timing
+agree, it blends in a quieter second sound. For a held pluck it also
+considers how long the string rings. Older scores keep their original
+sound until you change **Source**.
+
+To compare, select a note, change **Source** and press **Hear**. Choose
+**Recording** or **Player** to hear either source alone. For viola and
+cello, the recordings are sections and the modeled players are soloists.
+Switching sources keeps your player settings. Auto uses the built-in
+sounds, so select **Player** or **Solo player** to hear your edits.
 
 1. Open **Copper-and-Cedar.mmusic** from the **arrangements** folder
    to hear a modeled sax, cello and drum kit with recorded mandolin, piano
    and bass. In **Arrange**, select the track you want to change.
-2. Open **Player Builder** and choose **Cello**. Move **Bow pressure** and
+2. Select the cello track and choose **Edit player**. Move **Bow pressure** and
    press **Compare**. Listen for the built-in player first and your version
    after a short gap. Use **Stop** to end the preview. An open recording
    stays in place. The first preview may take a moment to render.
+   **Revert to track** restores the settings you opened.
 3. Choose **Use on track**. The selected part keeps its notes and mix.
    Press **Space** to hear it, or **Ctrl+Z** to reverse the change.
 4. Choose **Save** in Arrange to keep those settings with the score.
@@ -184,8 +197,10 @@ mmathen --players ./players.txt --builder-load "cello:Warm"
 
 Keep both the score and the WAV if you want to edit the music later.
 Open a score with **Open score**, **Arrange → Open** or drag it onto the
-window. Versions 1 and 2 still open. Scores with modeled parts use version 3,
-including a copy of each part's player settings. Other scores save as version 2.
+window. Versions 1, 2 and 3 still open. Scores with Auto, modeled parts or
+saved player settings use version 3. Other scores save as version 2.
+Older builds cannot open Auto instruments. To keep an older copy, save
+under a new name before changing the source.
 Keep a separate copy for older apps or export a WAV for listening.
 
 Drop one file at a time. If the current score has unsaved changes, choose

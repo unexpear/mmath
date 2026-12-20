@@ -120,7 +120,7 @@ inline constexpr Topic topics[] = {
   {"Save and reopen", "save open export mix score mmusic wav project files recover unsaved version",
    "Keep both the music you can edit and the audio you can share.",
    {"In Arrange, choose Save or press Ctrl+S. Choose a name for the editable .mmusic file.",
-    "Choose Open or drop one .mmusic file. For unsaved edits, choose Save and open to keep your draft or Cancel to keep editing. Save a separate copy for earlier apps. Scores with modeled players use version 3.",
+    "Choose Open or drop one .mmusic file. For unsaved edits, choose Save and open to keep your draft or Cancel to keep editing. Save a separate copy for earlier apps. Auto and modeled tracks use version 3.",
     "Choose Export WAV for a stereo recording at 48 kHz and 24 bits. The mix uses all active bars, including those outside a rehearsal range.",
     "If a part is missing, check its level, Mute and Solo. If the file cannot be written, choose another name in a writable folder."},
    "A WAV contains mixed sound. Keep the .mmusic file to change individual notes and instruments."},
@@ -149,13 +149,13 @@ inline constexpr Topic topics[] = {
     "Ctrl+O opens a file. In Arrange, Ctrl+S saves a score, Ctrl+Z undoes and Ctrl+Y redoes."},
    "Tab moves focus between controls. Enter activates a focused button. Finish typing or dismiss a popup before using playback or editing shortcuts."},
 
-  {"Player Builder", "physical models modeled custom player performance preview settings sliders instruments sax drum kit snare celesta mmplayer",
+  {"Player Builder", "physical models modeled custom player performance preview settings sliders instruments sax drum kit snare celesta mmplayer auto source blend recorded",
    "Shape a modeled instrument and use it in a score.",
-   {"In Arrange, select the track you want to change. Switch to Player Builder and choose an instrument.",
-    "Adjust a slider and play a phrase. Compare with the built-in player. The preview leaves your open recording in place.",
-    "Choose Use on track to copy these settings to the selected part. Save the score to keep this sound with the music.",
-    "To reuse the player separately, save it with a name. Export a .mmplayer file to share it and use Import to bring one back."},
-   "Names starting with Model use physical synthesis. The recorded instruments and ensembles remain available in Sound."}
+   {"In Arrange, choose an instrument under Sound. For paired instruments, Auto chooses by pitch and decay and blends compatible sounds.",
+    "Choose Edit player to open this track's settings. Adjust a slider and press Compare to hear the built-in player followed by yours.",
+    "Use on track selects your player. Save the score to keep your settings with the music. You can change Source and switch back without losing them.",
+    "To reuse a player separately, save it with a name in My players. Export a .mmplayer file to share it and use Import to bring one back."},
+   "Older scores keep their original sound. Choose Auto under Source to try the new sound on a track."}
 };
 static_assert(std::size(topics)==Count);
 

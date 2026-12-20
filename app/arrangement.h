@@ -26,6 +26,13 @@ struct Part {
   bool muted = false;
   std::array<Beat,maxBeats> beats{}, offbeats{};
   PlayerSettings player{};
+  // Automatic parts use the pair's recording ID. Keep the player's settings
+  // on the track while comparing the automatic sound and either source.
+  bool automatic = false;
+  Voice model() const {
+    const auto* pair = voicePair(voice);
+    return pair ? pair->model : voice;
+  }
   Beat& at(int tick) { return (tick%2 ? offbeats : beats)[tick/2]; }
   const Beat& at(int tick) const { return (tick%2 ? offbeats : beats)[tick/2]; }
   int endTick(int start, int limit) const;

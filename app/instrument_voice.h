@@ -73,7 +73,37 @@ inline constexpr const char* sectionNames[] = {"Strings", "Woodwinds", "Brass", 
 using PlayerSettings = std::map<std::string,double>;
 constexpr bool modeled(Voice v) { return v >= Voice::ModelViolin && v <= Voice::ModelTrombone; }
 Voice playerVoice(mmathen::PlayerInstrument instrument);
+mmathen::PlayerInstrument playerInstrument(Voice model);
 bool validPlayer(Voice voice, const PlayerSettings& values);
+bool samePlayer(Voice model, const PlayerSettings& a, const PlayerSettings& b);
+
+// Stable recorded and modeled IDs remain available for older scores. Each
+// pair occupies one entry in the arranger's instrument menu.
+struct VoicePair {
+  Voice recording, model;
+  const char* name;
+};
+inline constexpr VoicePair voicePairs[] = {
+  {Voice::Piano, Voice::ModelPiano, "Grand piano"},
+  {Voice::Violin, Voice::ModelViolin, "Solo violin"},
+  {Voice::Viola, Voice::ModelViola, "Viola"},
+  {Voice::Cello, Voice::ModelCello, "Cello"},
+  {Voice::DoubleBass, Voice::ModelBass, "Double bass"},
+  {Voice::PizzBass, Voice::ModelPizzBass, "Pizzicato bass"},
+  {Voice::Flute, Voice::ModelFlute, "Flute"},
+  {Voice::Clarinet, Voice::ModelClarinet, "Clarinet"},
+  {Voice::Trumpet, Voice::ModelTrumpet, "Trumpet"},
+  {Voice::Trombone, Voice::ModelTrombone, "Tenor trombone"},
+  {Voice::Glockenspiel, Voice::ModelGlockenspiel, "Glockenspiel"},
+  {Voice::Chimes, Voice::ModelChimes, "Tubular bells"},
+  {Voice::Harp, Voice::ModelHarp, "Concert harp"},
+  {Voice::Nylon, Voice::ModelGuitar, "Nylon guitar"}
+};
+constexpr const VoicePair* voicePair(Voice voice) {
+  for (const auto& p : voicePairs)
+    if (p.recording==voice || p.model==voice) return &p;
+  return nullptr;
+}
 
 struct Performance {
   Voice voice = Voice::Piano;
@@ -81,6 +111,7 @@ struct Performance {
   int stepMs = 400;
   std::array<float,4> sections{.9f, .65f, .55f, .35f};
   PlayerSettings player{};
+  bool automatic = false;  // use the calibrated pair for each pitch
 };
 
 // Render before taking the playback lock. The audio callback only consumes PCM.

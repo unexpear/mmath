@@ -140,9 +140,41 @@ class PlayerLibrary {
     if (it == origin_.end()) return std::nullopt;
     return it->second.name;
   }
-  // What "unsaved" is measured against: the saved player the edits came
-  // from, else the built-in player.
+  // A track is an independent snapshot. Keep its original field set, even
+  // when it omits defaults, so simply opening it never changes the score.
+  enum class TrackLoad { Opened, ConfirmDiscard, Invalid };
+  [[nodiscard]] TrackLoad loadTrack(PlayerInstrument i, const PlayerValues& settings, bool discard = false) {
+    if (static_cast<std::size_t>(i) >= mmathen::playerInstruments().size()) return TrackLoad::Invalid;
+    const auto expanded = mmathen::clampValues(i, settings);
+    for (const auto& [key, value] : settings) {
+      const auto field = expanded.find(key);
+      if (field == expanded.end() || field->second != value) return TrackLoad::Invalid;
+    }
+    if (unsaved(i)) {
+      // Reopening a just-applied draft must preserve its library baseline.
+      if (values(i) == expanded) {
+        instrument_ = i;
+        return TrackLoad::Opened;
+      }
+      if (!discard) return TrackLoad::ConfirmDiscard;
+    }
+    origin_.erase(i);
+    trackOrigins_[i] = settings;
+    values_[i] = expanded;
+    instrument_ = i;
+    return TrackLoad::Opened;
+  }
+  [[nodiscard]] bool fromTrack(PlayerInstrument i) const { return trackOrigins_.contains(i); }
+  [[nodiscard]] PlayerValues trackValues() {
+    const auto track = trackOrigins_.find(instrument_);
+    if (track != trackOrigins_.end() && !unsaved(instrument_)) return track->second;
+    return mmathen::clampValues(instrument_, values());
+  }
+  // Unsaved edits are measured against the track, a named player, or
+  // the built-in defaults, depending on where editing began.
   [[nodiscard]] PlayerValues baseline(PlayerInstrument i) const {
+    const auto track = trackOrigins_.find(i);
+    if (track != trackOrigins_.end()) return mmathen::clampValues(i, track->second);
     const auto it = origin_.find(i);
     return it == origin_.end() ? mmathen::defaultValues(i) : it->second.values;
   }
@@ -173,10 +205,11 @@ class PlayerLibrary {
   void setValue(const PlayerField& f, double x) { values()[f.key] = toShownDigits(f, mmathen::clampFieldValue(f, x)); }
   void resetField(const PlayerField& f) { values()[f.key] = f.defaultValue; }
   void resetToBuiltIn() { values() = mmathen::defaultValues(instrument_); }
-  [[nodiscard]] bool canRevert() const { return origin_.count(instrument_) != 0 && unsaved(instrument_); }
+  [[nodiscard]] bool canRevert() const {
+    return (fromTrack(instrument_) || origin_.contains(instrument_)) && unsaved(instrument_);
+  }
   void revertToSaved() {
-    const auto it = origin_.find(instrument_);
-    if (it != origin_.end()) values() = it->second.values;
+    if (canRevert()) values() = baseline(instrument_);
   }
 
   // --- save, load, delete ------------------------------------------------------------
@@ -195,18 +228,22 @@ class PlayerLibrary {
     });
     apply(std::move(r.after));
     if (!r.ok) return {false, r.error};
+    trackOrigins_.erase(instrument_);
     origin_[instrument_] = p;
     values() = p.values;
     return {true, "Saved \"" + p.name + "\"."};
   }
   // True when loading player k would throw away unsaved edits.
   [[nodiscard]] bool loadWouldDiscard(int k) const {
-    return valid(k) && unsaved(players_[static_cast<std::size_t>(k)].instrument);
+    if (!valid(k)) return false;
+    const auto& p = players_[static_cast<std::size_t>(k)];
+    return unsaved(p.instrument) && values_.at(p.instrument) != p.values;
   }
   Outcome load(int k) {
     if (!valid(k)) return {false, "Pick a saved player first."};
     const CustomPlayer& p = players_[static_cast<std::size_t>(k)];
     instrument_ = p.instrument;
+    trackOrigins_.erase(p.instrument);
     values_[p.instrument] = mmathen::clampValues(p.instrument, p.values);
     origin_[p.instrument] = p;
     origin_[p.instrument].values = values_[p.instrument];
@@ -220,8 +257,6 @@ class PlayerLibrary {
     });
     apply(std::move(r.after));
     if (!r.ok) return {false, r.error};
-    const auto it = origin_.find(gone.instrument);
-    if (it != origin_.end() && it->second.name == gone.name) origin_.erase(it);  // its edits are no longer saved anywhere
     return {true, "Deleted \"" + gone.name + "\"."};
   }
 
@@ -304,12 +339,22 @@ class PlayerLibrary {
   PlayerInstrument instrument_ = PlayerInstrument::Violin;
   std::map<PlayerInstrument, PlayerValues> values_;
   std::map<PlayerInstrument, CustomPlayer> origin_;
+  std::map<PlayerInstrument, PlayerValues> trackOrigins_;
 
   void apply(mmathen::PlayersLoad l) {
     players_ = std::move(l.file.players);
     state_ = l.state;
     fileError_ = std::move(l.error);
     warnings_ = std::move(l.file.warnings);
+    // Import, delete and reload can replace the preset a draft came from.
+    // Do not silently lose the old settings when opening a track afterward.
+    if (canSave()) {
+      std::erase_if(origin_, [this](const auto& entry) {
+        const auto& original = entry.second;
+        const int k = indexOf(original.instrument, original.name);
+        return k < 0 || players_[static_cast<std::size_t>(k)].values != original.values;
+      });
+    }
   }
   [[nodiscard]] bool valid(int k) const { return k >= 0 && k < static_cast<int>(players_.size()); }
   [[nodiscard]] int indexOf(PlayerInstrument i, const std::string& name) const {

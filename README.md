@@ -21,9 +21,10 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
   [First Light](examples/arrangements/First-Light.mmusic) and
   [Orchard Reel](examples/arrangements/Orchard-Reel.mmusic) are also editable.
 - **Mix recorded and modeled sounds** in [Copper and Cedar](examples/arrangements/Copper-and-Cedar.mmusic).
-  In **Arrange**, select a part. Open **Player Builder**, choose a player,
-  adjust a setting and select **Use on track**. The 58 sound choices include
-  22 physical models, the recorded instruments, ensembles and a pure tone.
+  In **Arrange**, choose one instrument under **Sound**. For instruments
+  with both sources, **Auto** chooses a lead for each pitch and blends
+  compatible sounds. Choose **Edit player** to customize a part, then
+  **Use on track** to hear that player in the score.
 - **Practice** with **Play piano**, or choose **Music & tuner** and
   select your instrument. Enable **Microphone** for live tuning.
 - **Edit a recording** by opening a WAV or choosing **Play demo**.

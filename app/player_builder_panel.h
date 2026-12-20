@@ -59,20 +59,39 @@ class Panel {
   std::function<bool(const std::filesystem::path&)> allowWrite;
   [[nodiscard]] const std::filesystem::path& playersPath() const { return lib_.path(); }
   [[nodiscard]] bool failed() const { return renderFailed_; }
-  [[nodiscard]] bool dialogOpen() const { return dialog_ || exporting_.has_value() || !importing_.players.empty(); }
+  [[nodiscard]] bool dialogOpen() const {
+    return dialog_ || exporting_.has_value() || !importing_.players.empty() || pendingTrack_.has_value();
+  }
   [[nodiscard]] std::optional<CustomPlayer> takeTrackPlayer() { return std::exchange(trackPlayer_, std::nullopt); }
+  // Copy the track before navigating. The score remains untouched until
+  // Use on track, and the original draft stays intact until confirmation.
+  [[nodiscard]] bool editTrack(PlayerInstrument i, const PlayerValues& settings) {
+    if (dialogOpen() || pendingLoad_ >= 0) return false;
+    trackEditCancelled_ = false;
+    return openTrack(i, settings, false);
+  }
+  [[nodiscard]] bool trackEditCancelled() { return std::exchange(trackEditCancelled_, false); }
   void update() {
     poll();
     takeDialogResults();
   }
+  void playbackEnded() {
+    // update() may already have produced the next audio for takeAudio().
+    if (playing_ && !ready_) setStatus("Preview finished.", false);
+  }
   void cancelPlayback() {
-    if (job_) job_->cancel.store(true);
-    ready_.reset();
+    if (job_ || playing_) setStatus("Stopped.", false);
+    stopAudition();
     stopPlayback_ = false;
     dialog_.reset();  // Detach any late callbacks from the previous view.
     exporting_.reset();
     importing_ = {};
     askImport_ = false;
+    pendingTrack_.reset();
+    pendingLoad_ = -1;
+    askLoad_ = false;
+    trackEditCancelled_ = false;
+    trackPlayer_.reset();
   }
   void shutdown() {
     cancelPlayback();
@@ -81,7 +100,12 @@ class Panel {
 
   // Another saved-players file (set before the first draw).
   void setPlayersPath(const std::filesystem::path& p) { lib_.setPath(p); }
-  void select(PlayerInstrument i) { lib_.select(i); }
+  void select(PlayerInstrument i) {
+    if (lib_.instrument() == i) return;
+    stopAudition();
+    lib_.select(i);
+    setStatus("Press Play to hear this player.", false);
+  }
   [[nodiscard]] bool busy() const { return job_ != nullptr; }
   [[nodiscard]] std::optional<PlayRequest> takeAudio() { return std::exchange(ready_, std::nullopt); }
   [[nodiscard]] bool wantStop() { return std::exchange(stopPlayback_, false); }
@@ -117,7 +141,7 @@ class Panel {
     const float u = ui::unit();
     const auto avail = ImGui::GetContentRegionAvail();
     const float gap = ImGui::GetStyle().ItemSpacing.x;
-    ImGui::BeginDisabled(dialog_ != nullptr);
+    ImGui::BeginDisabled(dialog_ != nullptr || pendingTrack_.has_value());
     if (avail.x < 1070 * u || avail.y < 460 * u) {
       // Keep listening and editing accessible without horizontal scrolling.
       ImGui::BeginChild("pb-compact");
@@ -195,12 +219,15 @@ class Panel {
   bool stopPlayback_ = false, renderFailed_ = false, showSaved_ = false;
   std::optional<CustomPlayer> trackPlayer_;
   std::string status_ = "Pick an instrument, move a slider, then press Play.";
-  bool statusWarn_ = false;
+  bool statusWarn_ = false, playing_ = false;
   int savedSel_ = -1;
-  char name_[256] = "My player";  // kPlayerNameMaxChars UTF-8 characters fit
+  struct DraftName { char text[256] = "My player"; };  // kPlayerNameMaxChars UTF-8 characters fit
+  std::map<PlayerInstrument, DraftName> names_;
   std::string pendingDelete_;
   std::string loadError_;
   int pendingLoad_ = -1;          // a load waiting for "discard unsaved changes?"
+  std::optional<CustomPlayer> pendingTrack_;
+  bool trackEditCancelled_ = false;
   bool askLoad_ = false, askOverwrite_ = false, askDelete_ = false, askWarnings_ = false;
   std::string pendingSaveName_;
   std::shared_ptr<Dialog> dialog_;
@@ -240,7 +267,7 @@ class Panel {
       if (unsaved) label += "  *";
       // Switching keeps every instrument's edits (marked *), so nothing
       // is lost and no question is needed.
-      if (selectable((std::string("##pbi") + info.key).c_str(), label, sel)) lib_.select(info.id);
+      if (selectable((std::string("##pbi") + info.key).c_str(), label, sel)) select(info.id);
       if (unsaved && (ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible)))
         ImGui::SetTooltip("Changed and not saved yet. The changes stay while you look at other instruments.");
     }
@@ -338,6 +365,7 @@ class Panel {
       ImGui::PopTextWrapPos();
       ImGui::EndTooltip();
     }
+    if (stored != lib_.values().at(f.key)) settingsChanged();
     ImGui::PopID();
   }
 
@@ -347,21 +375,33 @@ class Panel {
     ui::heading("Shape the player", 19);
     const int changed = lib_.changedFromBuiltIn(inst);
     const auto saved = lib_.savedName(inst);
-    ui::sameLineIfFits(ui::buttonWidth("Revert to saved"));
+    const bool track = lib_.fromTrack(inst);
+    const char* revert = track ? "Revert to track" : "Revert to saved";
+    ui::sameLineIfFits(ui::buttonWidth(revert));
     ImGui::BeginDisabled(!lib_.canRevert());
-    if (ImGui::Button("Revert to saved")) lib_.revertToSaved();
+    if (ImGui::Button(revert)) {
+      lib_.revertToSaved();
+      settingsChanged();
+    }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible))
-      ImGui::SetTooltip("%s", saved ? ("Put every slider back to the saved player \"" + *saved + "\".").c_str()
+      ImGui::SetTooltip("%s", track ? "Restore the settings copied from the track when you opened it."
+                                    : saved ? ("Put every slider back to the saved player \"" + *saved + "\".").c_str()
                                     : "Load or save a player first; then this undoes changes made since.");
     ui::sameLineIfFits(ui::buttonWidth("Reset all"));
     ImGui::BeginDisabled(changed == 0);
-    if (ImGui::Button("Reset all")) lib_.resetToBuiltIn();
+    if (ImGui::Button("Reset all")) {
+      lib_.resetToBuiltIn();
+      settingsChanged();
+    }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible))
       ImGui::SetTooltip("Put every slider back to the built-in player.");
-    std::string line = std::string(info.label) + (saved ? ", editing your saved player \"" + *saved + "\"" : std::string(", starting from the built-in \"") +
-                                                              mmathen::builtInPlayerName(mmathen::builtInPlayer(inst)) + "\" player") + ".  ";
+    std::string line = info.label;
+    if (track) line += ", editing a copy from Arrange.  ";
+    else if (saved) line += ", editing your saved player \"" + *saved + "\".  ";
+    else line += std::string(", starting from the built-in \"") +
+                 mmathen::builtInPlayerName(mmathen::builtInPlayer(inst)) + "\" player.  ";
     line += changed == 0 ? "Same as the built-in player." : std::to_string(changed) + (changed == 1 ? " setting differs" : " settings differ") + " from the built-in player.";
     if (lib_.unsaved(inst)) line += "  Not saved.";
     ui::caption(line.c_str());
@@ -392,8 +432,13 @@ class Panel {
     if (small) ImGui::TextWrapped("%s", cur);
     ImGui::SetNextItemWidth(-1);
     if (ImGui::BeginCombo("##phrase", small ? "Choose phrase" : cur)) {
-      for (audition::Phrase p : {audition::Phrase::Tune, audition::Phrase::Scale})
-        if (ui::wrappedSelectable(audition::phraseLabel(lib_.instrument(), p), p == phrase_)) phrase_ = p;
+      for (audition::Phrase p : {audition::Phrase::Tune, audition::Phrase::Scale}) {
+        if (ui::wrappedSelectable(audition::phraseLabel(lib_.instrument(), p), p == phrase_) && phrase_ != p) {
+          phrase_ = p;
+          stopAudition();
+          setStatus("Press Play to hear this phrase.", false);
+        }
+      }
       ImGui::EndCombo();
     }
     ImGui::BeginDisabled(busy());
@@ -406,14 +451,13 @@ class Panel {
     ImGui::EndDisabled();
     ui::sameLineIfFits(ui::buttonWidth("Stop"));
     if (ImGui::Button("Stop")) {
-      if (job_) job_->cancel.store(true);
-      ready_.reset();
-      stopPlayback_ = true;
+      stopAudition();
+      setStatus("Stopped.", false);
     }
     ui::sameLineIfFits(ui::buttonWidth("Use on track"));
     if (ImGui::Button("Use on track")) {
-      trackPlayer_ = CustomPlayer{mmathen::cleanPlayerName(name_), lib_.instrument(),
-                                  mmathen::clampValues(lib_.instrument(), lib_.values()), {}};
+      trackPlayer_ = CustomPlayer{mmathen::cleanPlayerName(names_[lib_.instrument()].text),
+                                  lib_.instrument(), lib_.trackValues(), {}};
     }
     if (wantsHelp()) ImGui::SetTooltip("Apply this instrument and its current settings to the selected arranger track.");
     if (job_) {
@@ -439,9 +483,12 @@ class Panel {
     const float box = ImGui::GetContentRegionAvail().x - ui::buttonWidth("Save") - ImGui::GetStyle().ItemSpacing.x;
     const bool inlineSave = box > ui::buttonWidth("Name this player");
     ImGui::SetNextItemWidth(inlineSave ? box : -1);
-    ImGui::InputTextWithHint("##name", "Name this player", name_, sizeof name_);
+    auto& name = names_[lib_.instrument()].text;
+    ImGui::PushID(static_cast<int>(lib_.instrument()));
+    ImGui::InputTextWithHint("##name", "Name this player", name, sizeof name);
+    ImGui::PopID();
     if (inlineSave) ImGui::SameLine();
-    const std::string clean = mmathen::cleanPlayerName(name_);
+    const std::string clean = mmathen::cleanPlayerName(name);
     const bool canSave = lib_.canSave();
     ImGui::BeginDisabled(clean.empty() || !canSave);
     if (ImGui::Button("Save") && canEditLibrary()) {
@@ -564,6 +611,24 @@ class Panel {
   }
 
   // --- confirmations ------------------------------------------------------------------
+  bool openTrack(PlayerInstrument i, const PlayerValues& settings, bool discard) {
+    switch (lib_.loadTrack(i, settings, discard)) {
+      case PlayerLibrary::TrackLoad::Invalid:
+        return false;
+      case PlayerLibrary::TrackLoad::ConfirmDiscard:
+        pendingTrack_ = CustomPlayer{{}, i, settings, {}};
+        askLoad_ = true;
+        break;
+      case PlayerLibrary::TrackLoad::Opened:
+        stopAudition();
+        if (!lib_.unsaved(i)) names_[i] = {};
+        savedSel_ = -1;
+        showSaved_ = false;
+        setStatus("Use on track sends these settings back to Arrange. Save keeps a separate player.", false);
+        break;
+    }
+    return true;
+  }
   void askToLoad(int k) {
     if (lib_.loadWouldDiscard(k)) {
       pendingLoad_ = k;
@@ -575,7 +640,11 @@ class Panel {
   void loadNow(int k) {
     const Outcome r = lib_.load(k);
     report(r);
-    if (r.ok) std::snprintf(name_, sizeof name_, "%s", lib_.players()[static_cast<std::size_t>(k)].name.c_str());
+    if (r.ok) {
+      stopAudition();
+      auto& name = names_[lib_.instrument()].text;
+      std::snprintf(name, sizeof name, "%s", lib_.players()[static_cast<std::size_t>(k)].name.c_str());
+    }
   }
   void drawLoadPrompt() {
     if (askLoad_) {
@@ -584,22 +653,38 @@ class Panel {
     }
     if (modal("Unsaved player changes")) {
       const bool ok = pendingLoad_ >= 0 && pendingLoad_ < static_cast<int>(lib_.players().size());
-      if (ok) {
+      if (pendingTrack_) {
+        ImGui::TextWrapped("You have unsaved %s settings in Player Builder.",
+                           mmathen::playerInstrumentInfo(pendingTrack_->instrument).label);
+        ImGui::TextWrapped("Discard them and load the settings from Arrange?");
+      } else if (ok) {
         const auto& p = lib_.players()[static_cast<std::size_t>(pendingLoad_)];
         ImGui::TextWrapped("Your %s changes are not saved.", mmathen::playerInstrumentInfo(p.instrument).label);
         ImGui::TextWrapped("Load \"%s\" and lose them?", p.name.c_str());
       }
       if (ImGui::Button("Discard and load")) {
-        if (ok) loadNow(pendingLoad_);
+        if (pendingTrack_) {
+          const auto track = std::exchange(pendingTrack_, std::nullopt);
+          if (!openTrack(track->instrument, track->values, true))
+            setStatus("Could not open these track settings. Your edits have been kept.", true);
+        } else if (ok) loadNow(pendingLoad_);
         pendingLoad_ = -1;
         ImGui::CloseCurrentPopup();
       }
       ui::sameLineIfFits(ui::buttonWidth("Cancel"));
-      if (ImGui::Button("Cancel")) {
+      if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        trackEditCancelled_ = pendingTrack_.has_value();
+        pendingTrack_.reset();
         pendingLoad_ = -1;
         ImGui::CloseCurrentPopup();
       }
       ImGui::EndPopup();
+    } else if (!ImGui::IsPopupOpen("Unsaved player changes")) {
+      // Another app modal can close this prompt. Treat that as a cancel,
+      // without retaining a selection index or blocking future file opens.
+      if (pendingTrack_) trackEditCancelled_ = true;
+      pendingTrack_.reset();
+      pendingLoad_ = -1;
     }
   }
   void drawOverwritePrompt() {
@@ -782,9 +867,20 @@ class Panel {
   void setStatus(std::string s, bool warn) {
     status_ = std::move(s);
     statusWarn_ = warn;
+    playing_ = false;
   }
 
   // --- background render ------------------------------------------------------------
+  void stopAudition() {
+    if (job_) job_->cancel.store(true);
+    ready_.reset();
+    stopPlayback_ = true;
+  }
+  void settingsChanged() {
+    if (!job_ && !ready_) return;
+    stopAudition();
+    setStatus("Settings changed. Press Play to hear this version.", false);
+  }
   void start(bool compare) {
     if (job_) return;
     ready_.reset();
@@ -833,10 +929,7 @@ class Panel {
     job_->thread.join();
     std::unique_ptr<Job> j = std::move(job_);
     const CacheKey key{j->instrument, j->phrase};
-    if (j->cancel.load()) {
-      setStatus("Stopped.", false);
-      return;
-    }
+    if (j->cancel.load()) return;
     if (j->renderError) {
       renderFailed_ = true;
       setStatus("Could not render the phrase. Check available memory and try again.", true);
@@ -886,6 +979,7 @@ class Panel {
     setStatus(turnedDown ? "Playing. Your player is much louder, so the volume was turned down to avoid distortion."
                          : (j->compare ? "Playing: the built-in player, a short gap, then yours." : "Playing."),
               false);
+    playing_ = true;
   }
 };
 

@@ -24,10 +24,10 @@ constexpr int first = static_cast<int>(Voice::ModelViolin);
 static_assert(std::size(registers) == mmathen::kPlayerInstrumentCount);
 static_assert(std::size(registers) == static_cast<int>(Voice::ModelTrombone) - first + 1);
 
-bool synthesize(const mmathen::PlayerRig& rig, int midi, std::vector<double>& output) {
+bool synthesize(const mmathen::PlayerRig& rig, int midi, std::vector<double>& output, bool longDecay) {
   namespace synth = app::audition::detail;
   constexpr double rate = app::audition::kRate;
-  constexpr double seconds = 1.5;
+  const double seconds = longDecay ? 3. : 1.5;
   const std::vector<mmathen::PartNote> note{{0.,seconds,midi,80.}};
   output.assign(static_cast<std::size_t>(seconds*rate), 0.);
   using F = mmathen::PlayerFamily;
@@ -87,6 +87,17 @@ Voice playerVoice(mmathen::PlayerInstrument instrument) {
   return Voice::Sine;
 }
 
+mmathen::PlayerInstrument playerInstrument(Voice model) {
+  return modeled(model) ? registers[static_cast<int>(model)-first].instrument
+                        : static_cast<I>(-1);
+}
+
+bool samePlayer(Voice model, const PlayerSettings& a, const PlayerSettings& b) {
+  if (!modeled(model)) return false;
+  const auto instrument=playerInstrument(model);
+  return a==b || mmathen::clampValues(instrument,a)==mmathen::clampValues(instrument,b);
+}
+
 bool validPlayer(Voice voice, const PlayerSettings& player) {
   if (player.empty()) return true;
   if (!modeled(voice)) return false;
@@ -100,7 +111,7 @@ bool validPlayer(Voice voice, const PlayerSettings& player) {
   return true;
 }
 
-std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player) {
+std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player, bool longDecay) {
   if (!modeled(voice) || !validPlayer(voice,player)) return {};
   const auto reg=registers[static_cast<int>(voice)-first];
   int root=std::clamp((midi+3)/6*6,reg.low,reg.high);
@@ -114,6 +125,7 @@ std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSe
   struct Entry {
     Voice voice;
     PlayerSettings settings;
+    bool longDecay;
     std::shared_ptr<const ModelRoot> body;
   };
   static std::mutex mutex;
@@ -121,7 +133,7 @@ std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSe
   {
     std::lock_guard lock(mutex);
     for (auto it=recent.begin();it!=recent.end();++it) {
-      if (it->voice==voice && it->body->midi==root && it->settings==player) {
+      if (it->voice==voice && it->body->midi==root && it->longDecay==longDecay && it->settings==player) {
         recent.splice(recent.begin(),recent,it);
         return recent.front().body;
       }
@@ -129,17 +141,23 @@ std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSe
   }
   double reference=0;
   if (!player.empty()) {
-    const auto standard=modelRoot(voice,midi,{});
+    const auto standard=modelRoot(voice,midi,{},longDecay);
     if (!standard || player==mmathen::defaultValues(reg.instrument)) return standard;
     reference=standard->peak;
   }
   const auto rig=mmathen::makePlayer(reg.instrument,player);
   auto result=std::make_shared<ModelRoot>();
   result->midi=root;
-  if (!synthesize(rig,root,result->samples) || !normalize(*result,reference)) return {};
+  if (!synthesize(rig,root,result->samples,longDecay) || !normalize(*result,reference)) return {};
   std::lock_guard lock(mutex);
-  recent.push_front({voice,player,result});
-  if (recent.size()>64) recent.pop_back(); // at most 64 × 1.5 s of mono audio
+  recent.push_front({voice,player,longDecay,result});
+  // Retain at most 96 seconds of roots even when caching extended decays.
+  static int used=0;
+  used+=longDecay ? 2 : 1;
+  while (used>64) {
+    used-=recent.back().longDecay ? 2 : 1;
+    recent.pop_back();
+  }
   return result;
 }
 } // namespace app::music

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -122,6 +123,98 @@ TEST_CASE("player library: load asks about unsaved changes; save over a name is 
   CHECK(lib.unsaved(PlayerInstrument::Violin));
   CHECK_FALSE(lib.savedName(PlayerInstrument::Violin).has_value());
   CHECK(lib.players().size() == 1);
+}
+
+TEST_CASE("player library: a track is a reversible snapshot, separate from My players", "[player_library]") {
+  using I = PlayerInstrument;
+  using Load = PlayerLibrary::TrackLoad;
+  const auto path = freshDir("track") / "players.txt";
+  PlayerLibrary lib(path);
+  for (const auto& info : playerInstruments()) {
+    INFO(info.label);
+    REQUIRE(lib.loadTrack(info.id, {}) == Load::Opened);
+    CHECK(lib.values() == defaultValues(info.id));
+    CHECK(lib.trackValues().empty());
+    CHECK_FALSE(lib.anyUnsaved());
+  }
+  lib.select(I::Cello);
+  const auto vibrato = fieldOf(I::Cello, "vibratoHz");
+  lib.setValue(vibrato, 7.0);
+  REQUIRE(lib.save("Warm").ok);
+  const auto named = lib.values();
+  const PlayerValues sparse{{"vibratoHz", 6.375}};
+  REQUIRE(lib.loadTrack(I::Cello, sparse) == Load::Opened);
+  CHECK(lib.fromTrack(I::Cello));
+  CHECK_FALSE(lib.savedName(I::Cello));
+  CHECK_FALSE(lib.canRevert());
+  CHECK(lib.values() == clampValues(I::Cello, sparse));
+  CHECK(lib.trackValues() == sparse);
+  lib.setValue(vibrato, 7.5);
+  CHECK(lib.canRevert());
+  CHECK(lib.trackValues().at("vibratoHz") == 7.5);
+  lib.revertToSaved();
+  CHECK_FALSE(lib.anyUnsaved());
+  CHECK(lib.trackValues() == sparse);
+  REQUIRE(lib.load(0).ok);
+  CHECK_FALSE(lib.fromTrack(I::Cello));
+  CHECK(lib.values() == named);
+  REQUIRE(lib.loadTrack(I::Cello, sparse) == Load::Opened);
+  REQUIRE(lib.save("From score").ok);
+  CHECK_FALSE(lib.fromTrack(I::Cello));
+  CHECK(lib.savedName(I::Cello) == "From score");
+  const auto saved = loadPlayers(path);
+  REQUIRE(saved.size() == 2);
+  CHECK(saved.front().values == named);
+  CHECK(saved.back().values == clampValues(I::Cello, sparse));
+}
+
+TEST_CASE("player library: opening a track protects other drafts and rejects invalid values", "[player_library]") {
+  using I = PlayerInstrument;
+  using Load = PlayerLibrary::TrackLoad;
+  const auto path = freshDir("track-conflict") / "players.txt";
+  PlayerLibrary lib(path);
+  lib.select(I::Cello);
+  lib.setValue(fieldOf(I::Cello, "vibratoHz"), 7.0);
+  const auto cello = lib.values();
+  REQUIRE(lib.loadTrack(I::Cello, cello) == Load::Opened);
+  CHECK(lib.unsaved(I::Cello));
+  lib.select(I::Violin);
+  lib.setValue(fieldOf(I::Violin, "vibratoCents"), 35.0);
+  const auto violin = lib.values();
+  const PlayerValues incoming{{"vibratoHz", 6.375}};
+  CHECK(lib.loadTrack(I::Cello, incoming) == Load::ConfirmDiscard);
+  CHECK(lib.loadTrack(I::Cello, {}) == Load::ConfirmDiscard);
+  CHECK(lib.loadTrack(static_cast<I>(-1), {}, true) == Load::Invalid);
+  CHECK(lib.loadTrack(I::Cello, {{"unknown", 1.0}}, true) == Load::Invalid);
+  CHECK(lib.loadTrack(I::Cello, {{"vibratoHz", 1.0e6}}, true) == Load::Invalid);
+  CHECK(lib.loadTrack(I::Cello, {{"vibratoHz", std::numeric_limits<double>::quiet_NaN()}}, true) == Load::Invalid);
+  CHECK(lib.instrument() == I::Violin);
+  CHECK(lib.values(I::Cello) == cello);
+  CHECK(lib.values(I::Violin) == violin);
+  REQUIRE(lib.loadTrack(I::Cello, incoming, true) == Load::Opened);
+  CHECK(lib.instrument() == I::Cello);
+  CHECK(lib.values(I::Violin) == violin);
+  CHECK(lib.unsavedInstruments() == std::vector<I>{I::Violin});
+  CHECK(lib.trackValues() == incoming);
+  CHECK_FALSE(fs::exists(path));
+}
+
+TEST_CASE("player library: replacing a saved player by import protects the old settings", "[player_library]") {
+  using I = PlayerInstrument;
+  PlayerLibrary lib(freshDir("track-replaced") / "players.txt");
+  lib.select(I::Cello);
+  lib.setValue(fieldOf(I::Cello, "vibratoHz"), 7.0);
+  REQUIRE(lib.save("Concert").ok);
+  const auto original = lib.values();
+  auto replacement = lib.players().front();
+  replacement.values["vibratoHz"] = 4.0;
+  REQUIRE(lib.importPlayers({replacement}, PlayerLibrary::Clash::Replace).ok);
+  CHECK(lib.values() == original);
+  CHECK_FALSE(lib.savedName(I::Cello));
+  CHECK(lib.loadWouldDiscard(0));
+  CHECK(lib.loadTrack(I::Cello, {}) == PlayerLibrary::TrackLoad::ConfirmDiscard);
+  lib.setValue(fieldOf(I::Cello, "vibratoHz"), 4.0);
+  CHECK_FALSE(lib.loadWouldDiscard(0));
 }
 
 TEST_CASE("player library: export one player and import it with name clashes", "[player_library]") {

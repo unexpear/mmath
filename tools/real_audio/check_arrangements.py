@@ -43,7 +43,19 @@ def main():
             return path
 
         render(scores / "First-Light.mmusic", "legacy", 104, 4, 4)
-        render(scores / "Copper-and-Cedar.mmusic", "two-engines", 112, 6, 8)
+        copper = scores / "Copper-and-Cedar.mmusic"
+        original = render(copper, "two-engines", 112, 6, 8)
+        # Keep the custom cello, drum kit and A-50 mandolin alongside Auto.
+        automatic = work / "Automatic.mmusic"
+        automatic.write_text(copper.read_text(encoding="utf-8")
+                             .replace('"Model alto sax"', '"Auto Solo violin"')
+                             .replace('"Grand piano"', '"Auto Grand piano"')
+                             .replace('"Electric bass"', '"Auto Pizzicato bass"'), encoding="utf-8")
+        combined = render(automatic, "automatic", 112, 6, 8)
+        if filecmp.cmp(original, combined, shallow=False):
+            raise RuntimeError("Changing three instruments to Auto had no effect")
+        if not filecmp.cmp(combined, render(automatic, "automatic-repeat", 112, 6, 8), shallow=False):
+            raise RuntimeError("Replaying Auto with the same score changed the audio")
         built_in = render("--symphony", "orchestra", 104, 20, 24)
         editable = render(scores / "Northwind.mmusic", "Northwind", 104, 20, 24)
         if not filecmp.cmp(built_in, editable, shallow=False):

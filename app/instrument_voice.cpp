@@ -2,6 +2,7 @@
 #include "model_voice.h"
 
 #include <cstdint>
+#include <string_view>
 
 namespace app::music {
 namespace bank {
@@ -213,6 +214,95 @@ int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, dou
   return length;
 }
 
+struct Calibration {
+  Voice recording;
+  int first;
+  std::string_view pitches;
+  double modelGain;
+};
+constexpr Calibration calibrations[] = {
+#include "samples/voice_routes.inc"
+};
+static_assert(std::size(calibrations)==std::size(voicePairs));
+
+// Resolve each key independently, including chord tones. The calibration is
+// for the built-in players. Explicit sounds and edited players bypass it.
+int playAutomatic(mmathen::WavData& out, const VoicePair& pair, int midi, double a4,
+                  double touch, int start, int length, double gain, int variation) {
+  const auto* record=nearest(pair.recording,midi);
+  if (!record || static_cast<std::uint64_t>(record->start+record->frames)>bank::frames) return 0;
+  const auto recording = [&] {
+    return playNote(out,*record,midi,a4,touch,start,length,gain,true,variation);
+  };
+  const auto* calibration=std::find_if(std::begin(calibrations),std::end(calibrations),
+    [&](const auto& c){return c.recording==pair.recording;});
+  if (calibration==std::end(calibrations) || midi<calibration->first ||
+      static_cast<std::size_t>(midi-calibration->first)>=calibration->pitches.size()) return recording();
+  const char route=calibration->pitches[midi-calibration->first];
+  if (route=='r') return recording();
+  // If the recording was ruled out by calibration, let the modeled
+  // string ring longer instead of switching back to a mistuned sample.
+  const bool decay=envelope(pair.model).swell==0;
+  const bool extend=route=='m' && decay && length>out.rate.value();
+  const auto body=modelRoot(pair.model,midi,{},extend);
+  if (!body) return recording();
+  const Recording model{pair.model,body->midi,0,static_cast<int>(body->samples.size()),body->samples.data()};
+  bool leadModel=route=='M' || route=='m';
+  if (route=='M' && decay) {
+    // A non-looping model has a short natural decay. Use the recording
+    // when the held note would otherwise run off the end of that buffer.
+    const auto duration=[&](const Recording& r) {
+      return double(r.frames)/r.rate() * (440./a4) * std::exp2((r.midi-midi)/12.);
+    };
+    const double modeledSeconds=duration(model);
+    if (std::min(length/out.rate.value(),duration(*record))>modeledSeconds+.05) {
+      leadModel=false;
+    }
+  }
+  const double trim=calibration->modelGain;
+  if (route=='m')
+    return playNote(out,model,midi,a4,touch,start,length,gain*trim,true,variation);
+
+  // Blend only compatible attacks. Work on separate notes so the gain
+  // estimate never includes a previous key or another note in the chord.
+  const auto layer=[&](const Recording& r, double level) {
+    mmathen::WavData note;
+    note.rate=out.rate;
+    note.frames=length;
+    note.samples.resize(length);
+    note.samples.resize(playNote(note,r,midi,a4,touch,0,length,gain*level,true,variation));
+    return std::move(note.samples);
+  };
+  auto lead=layer(leadModel ? model : *record,leadModel ? trim : 1.);
+  auto support=layer(leadModel ? *record : model,leadModel ? 1. : trim);
+  const auto count=std::min(lead.size(),support.size());
+  double primary=0, secondary=0, dot=0;
+  for (std::size_t i=0;i<count;++i) {
+    primary+=lead[i]*lead[i];
+    secondary+=support[i]*support[i];
+    dot+=lead[i]*support[i];
+  }
+  if (lead.empty() || (primary<1e-12 && secondary>primary)) {
+    lead.swap(support);
+    std::swap(primary,secondary);
+  }
+  if (support.size()>lead.size()) {
+    const auto fade=std::min(count,static_cast<std::size_t>(out.rate.value()*.015));
+    for (std::size_t i=0;i<fade;++i)
+      support[count-1-i]*=ease(double(i)/fade);
+  }
+  // Keep support at least 12 dB down, without amplifying a weak attack.
+  // Compensate for correlation so doubling doesn't raise the track level.
+  double ratio=0, scale=1;
+  if (primary>1e-12 && secondary>1e-12 && dot>-.65*std::sqrt(primary*secondary)) {
+    ratio=.25*std::min(1.,std::sqrt(primary/secondary));
+    scale=std::sqrt(primary/(primary+2*ratio*dot+ratio*ratio*secondary));
+  }
+  for (std::size_t i=0;i<lead.size();++i)
+    out.samples[start+i]+=scale*(lead[i]+(i<count ? ratio*support[i] : 0.));
+  return static_cast<int>(lead.size());
+}
+
 // Keep the requested pitch in the foreground. Double it at the octave
 // when the second player's register allows, with a small entrance offset.
 struct SectionParts {
@@ -248,6 +338,8 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
       p.touch < 0 || p.touch > 1 || p.stepMs < 150 || p.stepMs > 900 || (arpeggiate && strum) ||
       requested > 10*sampleRate || variation < 0 || variation > 8) return {};
   const bool arranged = requested > 0;
+  const auto* pair=p.automatic ? voicePair(p.voice) : nullptr;
+  if (p.automatic && (!pair || p.voice!=pair->recording || !p.player.empty())) return {};
   if (p.voice == Voice::Sine && !arranged)
     return referenceTones(notes, a4, sampleRate, arpeggiate, p.stepMs);
 
@@ -255,8 +347,9 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
     for (float level : p.sections)
       if (!std::isfinite(level) || level < 0 || level > 1) return {};
   }
+  const bool drums=p.voice==Voice::ModelKit || p.voice==Voice::ModelSnare || p.voice==Voice::ModelSleigh;
   for (int midi : notes)
-    if (midi < 21 || midi > 108 || tuner::frequency(midi, a4) >= sampleRate / 2.0) return {};
+    if (midi < 21 || midi > 108 || (!drums && tuner::frequency(midi, a4) >= sampleRate / 2.0)) return {};
 
   const auto frames = [=](double seconds) { return static_cast<int>(std::lround(sampleRate * seconds)); };
   const int interval = arpeggiate ? frames(p.stepMs / 1000.0) : strum ? frames(.024) : 0;
@@ -288,11 +381,15 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
     const int length = arpeggiate && !last ? interval + frames(.42) : duration - start;
     const auto part = [&](Voice voice, int pitch, double level, double delay) {
       if (level == 0) return true;
+      if (pair) {
+        const int count=playAutomatic(out,*pair,pitch,a4,p.touch,start,length,gain,variation);
+        if (count) rendered=std::max(rendered,start+count);
+        return count>0;
+      }
       if (modeled(voice)) {
         const auto body=modelRoot(voice,pitch,p.player);
         if (!body) return false;
         const Recording source{voice,body->midi,0,static_cast<int>(body->samples.size()),body->samples.data()};
-        const bool drums=voice==Voice::ModelKit || voice==Voice::ModelSnare || voice==Voice::ModelSleigh;
         const int count=playNote(out,source,drums ? body->midi : pitch,drums ? 440. : a4,
                                  p.touch,start,length,gain,arranged,variation);
         if (count) rendered=std::max(rendered,start+count);

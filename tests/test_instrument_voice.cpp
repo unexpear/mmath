@@ -276,4 +276,66 @@ TEST_CASE("Player settings affect dynamics without changing the built-in sound",
   custom.player["velocityScale"]=std::numeric_limits<double>::infinity();
   CHECK(instrumentTones({60},440,48000,custom).samples.empty());
 }
+TEST_CASE("Automatic sound keeps one instrument per pair and selects each key independently", "[voices][models][auto]") {
+  for (const auto& pair : voicePairs) {
+    CAPTURE(pair.name);
+    REQUIRE(voicePair(pair.model)==&pair);
+    REQUIRE(voicePair(pair.recording)==&pair);
+    CHECK(playerVoice(playerInstrument(pair.model))==pair.model);
+    CHECK_FALSE(modeled(pair.recording));
+    Performance p{pair.recording};
+    p.automatic=true;
+    const auto chord=performanceNote({48,60,67},442,24000,p,6000,3);
+    REQUIRE(chord.frames>0);
+    CHECK(std::any_of(chord.samples.begin(),chord.samples.end(),[](double x){return std::abs(x)>.001;}));
+    CHECK(std::all_of(chord.samples.begin(),chord.samples.end(),[](double x){return std::isfinite(x) && std::abs(x)<=.620001;}));
+  }
+  Performance v{Voice::Violin,.3f};
+  v.automatic=true;
+  // The recorded C4 is flat, so Auto uses the model alone on this key.
+  const auto selected=performanceNote({60},440,48000,v,24000,0);
+  const auto model=performanceNote({60},440,48000,{Voice::ModelViolin,.3f},24000,0);
+  REQUIRE(selected.frames==24000);
+  REQUIRE(model.frames==selected.frames);
+  const auto gain=std::sqrt(energy(selected,0,24000)/energy(model,0,24000));
+  REQUIRE(gain>0);
+  double difference=0;
+  for (int i=0;i<24000;++i) difference+=std::abs(selected.samples[i]-gain*model.samples[i]);
+  CHECK(difference<1e-8);
+  // G3 supports both layers. Both ends of an isolated note stay silent.
+  const auto blend=performanceNote({55},440,48000,v,24000,0);
+  const auto recorded=performanceNote({55},440,48000,{Voice::Violin,.3f},24000,0);
+  REQUIRE(blend.frames==24000);
+  CHECK(blend.samples!=recorded.samples);
+  CHECK(blend.samples.front()==0.);
+  CHECK(blend.samples.back()==0.);
+  CHECK(std::abs(energy(blend,0,24000)/energy(recorded,0,24000)-1)<.01);
+  // Outside the calibrated register, the established recording is used.
+  CHECK(performanceNote({53},440,48000,v,24000,1).samples==
+        performanceNote({53},440,48000,{Voice::Violin,.3f},24000,1).samples);
+  v.voice=Voice::Mandolin;
+  CHECK(performanceNote({60},440,48000,v,24000,0).samples.empty());
+}
+
+TEST_CASE("Automatic plucks preserve recorded tails and low rate kit hits are unpitched", "[voices][models][auto]") {
+  Performance harp{Voice::Harp};
+  harp.automatic=true;
+  const auto note=performanceNote({60},440,48000,harp,144000,0);
+  REQUIRE(note.frames>84000);
+  CHECK(energy(note,78000,84000)>1e-10);
+  CHECK(note.samples.back()==0.);
+  Performance bass{Voice::PizzBass};
+  bass.automatic=true;
+  const auto shortBass=performanceNote({43},440,48000,bass,24000,0);
+  const auto held=performanceNote({43},440,48000,bass,144000,0);
+  REQUIRE(held.frames>90000);
+  CHECK(energy(held,78000,84000)>1e-10);
+  CHECK(held.samples!=performanceNote({43},440,48000,{Voice::PizzBass},144000,0).samples);
+  CHECK(shortBass.samples==performanceNote({43},440,48000,bass,24000,0).samples);
+  for (auto voice : {Voice::ModelSnare,Voice::ModelKit,Voice::ModelSleigh}) {
+    const auto high=performanceNote({108},440,8000,{voice},2000,0);
+    REQUIRE(high.frames>500);
+    CHECK(energy(high,0,500)>1e-10);
+  }
+}
 }  // namespace

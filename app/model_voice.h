@@ -11,5 +11,6 @@ struct ModelRoot {
   std::vector<double> samples;
 };
 
-std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player);
+std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player,
+                                           bool longDecay = false);
 }  // namespace app::music
