@@ -12,6 +12,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -30,8 +31,7 @@ fs::path freshDir(const char* name) {
 PlayerField fieldOf(PlayerInstrument i, const std::string& key) {
   for (const auto& f : playerFields(i))
     if (key == f.key) return f;
-  FAIL("no field " << key);
-  return {};
+  throw std::runtime_error("no field " + key);
 }
 }  // namespace
 

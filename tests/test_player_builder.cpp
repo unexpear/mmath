@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -123,13 +124,21 @@ TEST_CASE("player builder: every control is plumbed into the player", "[player_b
   }
 }
 
+// Default auditions are deterministic and shared by all fields of one
+// instrument. Render the full tune only if a field needs the second attempt.
+struct ControlReferences {
+  PlayerInstrument instrument;
+  std::optional<au::Audition> shortPhrase{}, tune{};
+};
+
 // How much moving one control (to either end, or just off its low end)
 // changes the render, relative to the render's level. Some controls only
 // act together with another one (vibrato speed needs some vibrato depth;
 // the drift limit only bites when the timing is loose; slurs need the full
 // tune), so a control that is silent on the short phrase is retried on the
 // full tune, then with every other control of the instrument moved too.
-static double controlEffect(PlayerInstrument i, const PlayerField& f) {
+static double controlEffect(ControlReferences& refs, const PlayerField& f) {
+  const PlayerInstrument i = refs.instrument;
   const auto fields = playerFields(i);
   std::vector<double> xs{farValue(f)};
   if (!f.toggle) {
@@ -148,7 +157,11 @@ static double controlEffect(PlayerInstrument i, const PlayerField& f) {
         if (std::string(g.key) != f.key && std::string(g.key) != "noteLength" && std::string(g.key) != "scoopChance" &&
             std::string(g.key) != "fallChance")
           base[g.key] = farValue(g);
-    const auto ref = au::renderAudition(makePlayer(i, base), phrase);
+    // The third baseline depends on which control was left unchanged.
+    std::optional<au::Audition> adjusted;
+    auto& baseline = attempt == 0 ? refs.shortPhrase : attempt == 1 ? refs.tune : adjusted;
+    if (!baseline) baseline = au::renderAudition(makePlayer(i, base), phrase);
+    const auto& ref = *baseline;
     if (!ref.ok) return -1.0;
     const double level = au::rmsOf(ref.mono);
     if (!(level > 0.0)) return -1.0;
@@ -167,9 +180,10 @@ static double controlEffect(PlayerInstrument i, const PlayerField& f) {
 TEST_CASE("player builder: every control changes the sound (quick instruments)", "[player_builder]") {
   for (const auto& info : playerInstruments()) {
     if (!quick(info.id)) continue;
+    ControlReferences refs{info.id};
     for (const PlayerField& f : playerFields(info.id)) {
       INFO(info.label << " " << f.key);
-      CHECK(controlEffect(info.id, f) > 1e-3);
+      CHECK(controlEffect(refs, f) > 1e-3);
     }
   }
 }
@@ -256,13 +270,14 @@ TEST_CASE("player builder: every control changes the sound (slow instruments)", 
   for (const auto& info : playerInstruments()) {
     if (quick(info.id)) continue;
     if (only && *only && std::string(only) != info.key) continue;
+    ControlReferences refs{info.id};
     const auto fields = playerFields(info.id);
     for (std::size_t k = 0; k < fields.size(); ++k) {
       const PlayerField& f = fields[k];
       if (fieldIndex && *fieldIndex && std::to_string(k) != fieldIndex) continue;
       INFO(info.label << " " << f.key);
       const auto t0 = std::chrono::steady_clock::now();
-      const double e = controlEffect(info.id, f);
+      const double e = controlEffect(refs, f);
       const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
       std::cout << "[pb_slow] " << info.key << " " << f.key << " effect=" << e << " time=" << sec << "s "
                 << (e > 1e-3 ? "PASS" : "FAIL") << std::endl;

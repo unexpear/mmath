@@ -1,6 +1,6 @@
 # Certification matrix (ADR-015): MSVC Debug+Release on Windows,
-# GCC Debug+Release and Clang Debug+Release on Linux, plus one
-# ASan+UBSan job. Runner images are pinned; compiler versions print in the
+# GCC Debug+Release and Clang Debug+Release on Linux, plus separate
+# ASan+UBSan and TSan jobs. Runner images are pinned; compiler versions print in the
 # log and land in the numerics.json artifact per job.
 
 name: ci
@@ -8,6 +8,11 @@ name: ci
 on:
   push:
   pull_request:
+
+# Bound peak compiler memory while letting independent render tests overlap.
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: 2
+  CTEST_PARALLEL_LEVEL: 2
 
 jobs:
   build:
@@ -90,7 +95,7 @@ jobs:
       - name: Check files, exports, instruments and full-length scores
         run: |
           set -euo pipefail
-          for check in desktop_workflow desktop_instruments arrangements; do
+          for check in desktop_workflow desktop_instruments arrangements builder_audio; do
             python3 "tools/real_audio/check_${check}.py" --exe build-desktop/mmathen_app
           done
 
@@ -110,6 +115,7 @@ jobs:
         run: >
           cmake -S . -B build-san
           -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS_DEBUG="-O1 -g"
           -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13
           -DMMATHEN_SANITIZE=ON
         shell: bash

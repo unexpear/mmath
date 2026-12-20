@@ -9,6 +9,16 @@ import tempfile
 import wave
 
 
+def audible_stereo(pcm):
+    """Require a signal above the bottom eight bits on each 24-bit channel."""
+    # A single byte can vanish on a loud sample, or be 0xff on a -1 LSB sample.
+    for channel in (0, 3):
+        upper = zip(pcm[channel + 1::6], pcm[channel + 2::6])
+        if not any(pair not in ((0, 0), (255, 255)) for pair in upper):
+            return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", required=True, type=Path)
@@ -36,8 +46,7 @@ def main():
                 for bar in range(1, bars + 1):
                     end = round(bar * 240 * 48000 / bpm)
                     pcm = audio.readframes(end - audio.tell())
-                    # Ignore dither in the least significant byte of each 24-bit channel.
-                    if audio.tell() != end or not all(any(pcm[k::6]) for k in (1, 4)):
+                    if audio.tell() != end or not audible_stereo(pcm):
                         raise RuntimeError(f"{name} has a short or silent channel in bar {bar}")
                 print(f"PASS {name}, {tracks} tracks, {bars} bars, {audio.tell()} stereo frames", flush=True)
             return path
@@ -70,7 +79,7 @@ def main():
         longest = render(full, "longest", 48, 24, 64)
         with wave.open(str(longest), "rb") as wav:
             wav.setpos(wav.getnframes() - 24000)
-            if not any(wav.readframes(24000)[1::6]):
+            if not audible_stereo(wav.readframes(24000)):
                 raise RuntimeError("The last offbeat on track 24 was cut off")
 
         damaged = work / "damaged.mmusic"
