@@ -53,3 +53,25 @@ woodwind and brass ensembles select two parts per note by register.
 The second part enters slightly later in unison or an octave away.
 Full orchestra combines all three ensembles with a pitched percussion
 part. Section levels apply to this combined sound only.
+
+## Small ensembles
+
+These six sounds combine existing recordings. Choose one under **Sound**
+in Arrange or Music & tuner. Each note in a chord gets its own voicing.
+
+| Sound | Recordings | Try it |
+| --- | --- | --- |
+| Chamber strings | Cello section, viola section and solo violin | Hold a chord around middle C. A firmer touch brings out the violin. |
+| Pizzicato strings | Plucked double bass, cellos and violins | Alternate low bass notes with short upper chords. |
+| Double reeds | Bassoon and oboe | Move from D3 to C4 to hear the oboe move from the upper octave into unison. |
+| Low brass | Tuba, tenor trombone and French horn | Play a soft chord around G2, then repeat it with an accent for more trombone. |
+| Mandolin trio | Mandola, Celtic Oval mandolin and A-50 mandolin | Strum above G3 to hear the three separate picks. |
+| Mallet ensemble | Marimba, xylophone and glockenspiel | Play an ascending line from C4 to C6 to add wood and then bell attacks. |
+
+The parts enter up to 12 ms apart. Short notes bring the attacks closer
+together. Near a player's register limit, that instrument fades from
+unison into a quieter octave over five semitones and drops out farther
+away. At least one player keeps the written pitch, using the nearest
+recording if the key is outside the recorded range. Touch changes the
+balance as well as the level and brightness. Bowed and wind parts sustain
+while plucked strings and mallets decay naturally.

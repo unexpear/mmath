@@ -114,9 +114,13 @@ bool Arrangement::moveTrack(int index, int destination) {
   return true;
 }
 
+static bool validSelection(const Arrangement& score, int from, int count, int part) {
+  return from>=0 && count>0 && count<=maxBars && count<=score.bars &&
+         score.bars<=maxBars && from<=score.bars-count && part>=-1 && part<score.tracks();
+}
+
 bool Arrangement::copyBars(int from, int count, int to, int part) {
-  if (from<0 || to<0 || count<=0 || count>maxBars || from>bars-count ||
-      to>maxBars-count || part < -1 || part>=tracks()) return false;
+  if (!validSelection(*this,from,count,part) || to<0 || to>maxBars-count) return false;
   if (from==to) return true;
   for (int i=0; i<tracks(); ++i) {
     if (part!=-1 && part!=i) continue;
@@ -127,6 +131,50 @@ bool Arrangement::copyBars(int from, int count, int to, int part) {
     }
   }
   bars = std::max(bars,to+count);
+  return true;
+}
+
+bool Arrangement::transposeBars(int from, int count, int semitones, int part) {
+  if (!validSelection(*this,from,count,part) || semitones < -87 || semitones > 87) return false;
+  // Check the complete voicing before changing any part. Kit pitches select
+  // individual drums and must stay on their assigned keys.
+  for (bool apply : {false,true}) {
+    for (int i=0; i<tracks(); ++i) {
+      if ((part!=-1 && i!=part) || unpitched(parts[i].voice)) continue;
+      for (int t=8*from; t<8*(from+count); ++t) {
+        auto& cell=parts[i].at(t);
+        if (!cell.root) continue;
+        if (apply) cell.root+=semitones;
+        else if (cell.root<21 || cell.root>108 || beatNotes({cell.root+semitones,cell.chord}).empty())
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool Arrangement::rampTouch(int from, int count, int start, int finish, int part) {
+  if (!validSelection(*this,from,count,part) || start<0 || start>100 || finish<0 || finish>100)
+    return false;
+  // Use a shared timeline across the selected parts. Rests don't consume
+  // either endpoint and simultaneous entries receive the same touch.
+  int first=8*(from+count), last=-1;
+  for (int i=0; i<tracks(); ++i) {
+    if (part!=-1 && i!=part) continue;
+    for (int t=8*from; t<8*(from+count); ++t) {
+      if (!parts[i].at(t).root) continue;
+      first=std::min(first,t);
+      last=std::max(last,t);
+    }
+  }
+  for (int i=0; i<tracks(); ++i) {
+    if (part!=-1 && i!=part) continue;
+    for (int t=first; t<=last; ++t) {
+      auto& cell=parts[i].at(t);
+      if (cell.root)
+        cell.touch=first==last ? start : start+int(std::lround(double(finish-start)*(t-first)/(last-first)));
+    }
+  }
   return true;
 }
 
@@ -158,15 +206,31 @@ Arrangement exampleArrangement() {
 // current playback length, including style choices on otherwise empty beats.
 // V3 stores model settings and automatic pairs. Prefixing the stable recorded
 // name keeps a legacy recording distinct from an automatic part on reload.
+// V4 retains V3's track layout with larger bounds and new ensemble names.
+namespace {
+constexpr int oldTracks=24, oldBars=64, oldTicks=8*oldBars;
+bool needsVersion4(const Arrangement& score) {
+  if (score.tracks()>oldTracks || score.bars>oldBars) return true;
+  for (const auto& part : score.parts) {
+    if (part.voice>=Voice::ChamberStrings) return true;
+    // Shortening playback hides later material but must never discard it.
+    for (int t=oldTicks; t<2*maxBeats; ++t)
+      if (part.at(t)!=Beat{}) return true;
+  }
+  return false;
+}
+}  // namespace
+
 bool saveArrangement(const Arrangement& score, const std::string& path) {
   ExportFile file;
   if (!score.valid() || !file.prepare(path)) return false;
   std::ofstream out(file.path());
   out.imbue(std::locale::classic());
-  const bool models=std::any_of(score.parts.begin(),score.parts.end(),[](const auto& p){
+  const bool extended=needsVersion4(score);
+  const bool models=extended || std::any_of(score.parts.begin(),score.parts.end(),[](const auto& p){
     return p.automatic || modeled(p.voice) || !p.player.empty();
   });
-  out << (models ? "MMathEn-3 " : "MMathEn-2 ") << score.bpm << ' ' << score.bars << ' ' << score.solo << ' '
+  out << (extended ? "MMathEn-4 " : models ? "MMathEn-3 " : "MMathEn-2 ") << score.bpm << ' ' << score.bars << ' ' << score.solo << ' '
       << score.tracks() << ' ' << score.humanize << ' ' << score.hall << '\n';
   for (const auto& part : score.parts) {
     int count = 0;
@@ -191,21 +255,25 @@ bool saveArrangement(const Arrangement& score, const std::string& path) {
 
 std::optional<Arrangement> openArrangement(const std::string& path) {
   std::error_code ec;
-  if (!std::filesystem::is_regular_file(path, ec) || std::filesystem::file_size(path, ec) > 512*1024)
-    return {};
+  if (!std::filesystem::is_regular_file(path, ec)) return {};
+  const auto bytes=std::filesystem::file_size(path,ec);
+  if (ec || bytes>2*1024*1024) return {};
   std::ifstream in(path);
   in.imbue(std::locale::classic());
   Arrangement score;
   std::string name;
   if (!(in >> name >> score.bpm >> score.bars >> score.solo)) return {};
   const bool legacy = name=="MMathEn-1";
-  const bool models = name=="MMathEn-3";
+  const bool extended = name=="MMathEn-4";
+  const bool models = extended || name=="MMathEn-3";
+  const int tickLimit=extended ? 2*maxBeats : oldTicks;
+  if (!extended && (bytes>512*1024 || score.bars>oldBars)) return {};
   if (legacy) {
     if (score.bars>4) return {};
   } else {
     int count;
     if ((!models && name!="MMathEn-2") || !(in >> count >> score.humanize >> score.hall) ||
-        count<1 || count>maxParts) return {};
+        count<1 || count>(extended ? maxParts : oldTracks)) return {};
     score.parts.resize(count);
   }
   for (auto& part : score.parts) {
@@ -219,7 +287,7 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
     if (item == std::end(voices)) return {};
     part.voice = item->voice;
     int count = 16;
-    if (!legacy && (!(in >> count) || count<0 || count>2*maxBeats)) return {};
+    if (!legacy && (!(in >> count) || count<0 || count>tickLimit)) return {};
     if (models) {
       int settings=0;
       if (!(in >> settings) || settings<0 || settings>128) return {};
@@ -232,7 +300,7 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
     std::array<bool,2*maxBeats> present{};
     for (int j=0; j<count; ++j) {
       int tick = j*2;
-      if (!legacy && (!(in >> tick) || tick<0 || tick>=2*maxBeats || present[tick])) return {};
+      if (!legacy && (!(in >> tick) || tick<0 || tick>=tickLimit || present[tick])) return {};
       present[tick]=true;
       auto& b=part.at(tick);
       if (!(in >> b.root >> b.chord >> b.length >> b.touch)) return {};

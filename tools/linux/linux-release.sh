@@ -188,19 +188,19 @@ paragraphs=[
 'Choose Help or press F1 in any view. Try searching for "no sound" or "shortcuts". Browse results with the up and down arrows. Some topics have a "Go to" button that opens the relevant controls. Press Esc to return to your work. For command-line options, run mmathen --help in a terminal.',
 'Open Quick-start.pdf for a two-page introduction. The full guide is desktop-guide.md in the same folder. In the portable archive, look beside the app. On Ubuntu and Arch, open /usr/share/doc/mmathen/desktop-guide.md. Inside the Flatpak, the guide is at /app/share/doc/mmathen/desktop-guide.md.',
 'In Music & tuner, choose an Instrument to open its controls. Choose Piano or Orchestra for a keyboard. The other choices are General music, Guitar, Bass, Ukulele, Violin, Viola, Cello, Mandolin, Mandola and Double bass.',
-'Use Sound to try 58 choices, including 22 physical models. Full orchestra combines strings, woodwinds, brass and percussion. Open Section mix to adjust their levels. Choose Solo to hear one section or Reset mix to restore all four. Use "Hear mix" to preview the balance and "Stop" to end the preview.',
+'Use Sound to try 64 choices, including 22 physical models. Small ensembles includes six combinations of recordings. Full orchestra combines strings, woodwinds, brass and percussion. Open Section mix to adjust their levels. Choose Solo to hear one section or Reset mix to restore all four. Use "Hear mix" to preview the balance and "Stop" to end the preview.',
 'Playing style adjusts touch and the time between notes in arpeggios and open string previews. Choose Pure tone for a steady tuning reference. See the instrument notice for recording credits.',
 'Press Ctrl + to enlarge the text, Ctrl - to shrink it, or Ctrl 0 to restore the default size.',
 'To practice scales, choose Piano or Orchestra in Music & tuner. Open Scale practice below the keyboard, then select Play up or Play down.',
 'For strings, the fingerboard follows your tuning. Click a note to set the tuner target. Blue marks your choice. Green shows where you can play the note the tuner hears. Turn on "Play on click" to hear each note you select. "Hear open strings" plays the open strings one at a time.',
 'Mandolin and Mandola have four pairs of strings called courses. Choose "Auto courses" and play one open course at a time. Tune each string in the pair separately. "Hear open courses" plays the four reference notes. Try Mandolin and Mandolin A-50 in Sound to compare two recorded instruments.',
 'The Chord library includes Mandolin, Mandola, guitar in Standard E and ukulele in High G or Low G. Select a chord to see its fingering. "Hear chord" plays the notes together. "Arpeggio" plays them one at a time. With recorded sounds, "Strum" sweeps across the strings.',
-'In Arrange, write notes and chords on 1 to 24 tracks over 1 to 64 bars. Choose Blank for one empty piano track or Orchestra for Northwind, a 20-track, 24-bar example. Use Add track to add an instrument or Duplicate to copy the current track.',
-'Click a cell marked & to place a note between beats. Set Beats to 1/2 for an eighth note. Set Step entry to Beat or Eighth to advance after each piano click. Choose Natural, Legato, Staccato, Accent or Tremolo for each note. Open Passage... to copy bars and paste them at a new position with Copy bars. This replaces the destination notes.',
+'In Arrange, write notes and chords on 1 to 48 tracks over 1 to 128 bars. Choose Blank for one empty piano track or Orchestra for Northwind, a 20-track, 24-bar example. Use Add track to add an instrument or Duplicate to copy the current track.',
+'Click a cell marked & to place a note between beats. Set Beats to 1/2 for an eighth note. Set Step entry to Beat or Eighth to advance after each piano click. Choose Natural, Legato, Staccato, Accent or Tremolo for each note. Open Passage... to copy bars and paste them at a new position with Copy bars. This replaces the destination notes. Select Transpose to change the key, or Shape dynamics to change touch across the selected bars.',
 'Choose Play mix to listen or press Space to play and stop. To loop a passage, select the first and last bars in the Passage menu, turn on Play this range only and enable Loop.',
 'Use the mixer to adjust the sound, level and pan of each track. Humanize varies timing and emphasis. Hall adds room ambience. Save and reopen a .mmusic project to keep editing. Export WAV saves the full score as 24-bit stereo audio at 48 kHz.',
-'In Arrange, choose an instrument under Sound. Auto selects the lead by pitch and blends compatible sources. For a custom sound, choose Edit player, adjust a setting and press Use on track. Scores with Auto, modeled parts or saved player settings use version 3. Other scores save as version 2.',
-'Try Copper-and-Cedar.mmusic to hear recorded and modeled parts together. Open Northwind.mmusic or River-Suite.mmusic to edit the example scores. River Suite uses all 24 tracks and 64 bars. The portable archive includes an arrangements folder beside the app. Ubuntu and Arch install the scores in /usr/share/doc/mmathen/arrangements. In the Flatpak, use /app/share/doc/mmathen/arrangements. Save a copy in your Music folder to keep your changes.']
+'In Arrange, choose an instrument under Sound. Auto selects the lead by pitch and blends compatible sources. For a custom sound, choose Edit player, adjust a setting and press Use on track. New ensembles and larger scores use version 4. Smaller scores with older voices retain version 2 or 3.',
+'Try Copper-and-Cedar.mmusic to hear recorded and modeled parts together. Open Northwind.mmusic or River-Suite.mmusic to edit the example scores. Six-Lanterns.mmusic introduces the small ensembles. Harbor-Lights.mmusic combines them with Auto and custom players over 80 bars. The portable archive includes an arrangements folder beside the app. Ubuntu and Arch install the scores in /usr/share/doc/mmathen/arrangements. In the Flatpak, use /app/share/doc/mmathen/arrangements. Save a copy in your Music folder to keep your changes.']
 guide='\n\n'.join(textwrap.fill(text,width=73,break_on_hyphens=False) for text in paragraphs)
 commands='\n'.join('  mmathen --'+name for name in 'mandolin mandola double-bass orchestra arrange symphony help'.split())
 for path in ('utest/test/deb/usr/share/doc/mmathen/README','arch/test/pkg/usr/share/doc/mmathen/README','fpk/files/share/doc/mmathen/README','packages/MMathEn/README.txt'):
@@ -744,6 +744,7 @@ from pathlib import Path
 import hashlib,os,subprocess,tempfile,wave
 exe=Path('packages/mmathen').resolve()
 expected={'Northwind.mmusic':(104,24,20),'River-Suite.mmusic':(84,64,24),
+          'Harbor-Lights.mmusic':(120,80,32),'Six-Lanterns.mmusic':(132,20,6),
           'Copper-and-Cedar.mmusic':(112,8,6),'First-Light.mmusic':(104,4,4),'Orchard-Reel.mmusic':(149,4,4)}
 scores=sorted(Path('packages/MMathEn/arrangements').glob('*.mmusic'))
 assert [s.name for s in scores]==sorted(expected)
@@ -1129,7 +1130,7 @@ for base in ('packages/MMathEn','utest/test/deb/usr/share/doc/mmathen',
         if old.name not in {s.name for s in scores}:
             old.unlink()
     for source in scores:
-        assert source.is_file() and not source.is_symlink() and source.stat().st_size<=512*1024
+        assert source.is_file() and not source.is_symlink() and source.stat().st_size<=2*1024*1024
         target=folder/source.name
         if target.is_symlink(): target.unlink()
         target.write_bytes(source.read_bytes())

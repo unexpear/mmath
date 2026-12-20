@@ -6,7 +6,7 @@
 #include <optional>
 
 namespace app::music {
-inline constexpr int maxParts = 24, maxBars = 64, maxBeats = 4*maxBars, maxLength = 8;
+inline constexpr int maxParts = 48, maxBars = 128, maxBeats = 4*maxBars, maxLength = 8;
 enum Articulation { Natural, Legato, Staccato, Accent, Tremolo };
 inline constexpr const char* styles[] = {"Natural", "Legato", "Staccato", "Accent", "Tremolo"};
 
@@ -55,6 +55,10 @@ struct Arrangement {
   bool moveTrack(int index, int destination);
   // All tracks, or one track when part >= 0. Overlapping ranges are valid.
   bool copyBars(int from, int count, int to, int part = -1);
+  // Only note starts inside the selection are edited. Reject the entire
+  // transposition if even one chord would leave the keyboard.
+  bool transposeBars(int from, int count, int semitones, int part = -1);
+  bool rampTouch(int from, int count, int start, int finish, int part = -1);
 };
 
 Arrangement exampleArrangement();

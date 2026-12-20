@@ -157,12 +157,67 @@ TEST_CASE("Orchestra balance sums independent sections across registers", "[desk
   }
 }
 
+TEST_CASE("Small ensembles keep short notes audible across registers and react to touch", "[voices][ensemble]") {
+  constexpr int rate = 24000, frames = rate/10;
+  for (auto voice : {Voice::ChamberStrings, Voice::PizzStrings, Voice::DoubleReeds,
+                     Voice::LowBrass, Voice::MandolinTrio, Voice::Mallets}) {
+    CHECK_FALSE(modeled(voice));
+    CHECK_FALSE(voicePair(voice));
+    for (int midi : {28,43,55,60,68,79,96}) {
+      CAPTURE(static_cast<int>(voice),midi);
+      const auto soft = performanceNote({midi},442,rate,{voice,0},frames,0);
+      const auto firm = performanceNote({midi},442,rate,{voice,1},frames,0);
+      const auto varied = performanceNote({midi},442,rate,{voice,1},frames,6);
+      REQUIRE(soft.frames==frames);
+      REQUIRE(firm.frames==frames);
+      REQUIRE(varied.frames==frames);
+      CHECK(energy(firm,0,frames/2)>1e-6);
+      CHECK(energy(firm,0,frames)>energy(soft,0,frames));
+      CHECK(varied.samples!=firm.samples);
+      CHECK(varied.samples==performanceNote({midi},442,rate,{voice,1},frames,6).samples);
+      CHECK(varied.samples.front()==0);
+      CHECK(varied.samples.back()==0);
+    }
+  }
+}
+
+TEST_CASE("Double reeds support the bassoon at the octave, then in unison", "[voices][ensemble]") {
+  constexpr int rate = 24000, frames = rate/2;
+  constexpr int delay = rate/100;
+  for (int midi : {50,60}) {
+    CAPTURE(midi);
+    const auto duo = performanceNote({midi},440,rate,{Voice::DoubleReeds},frames,0);
+    const auto oboe = performanceNote({midi==50 ? 62 : 60},440,rate,{Voice::Oboe},frames,0);
+    const auto bassoon = performanceNote({midi},440,rate,{Voice::Bassoon},frames-delay,0);
+    REQUIRE(duo.frames==frames);
+    REQUIRE(oboe.frames==frames);
+    REQUIRE(bassoon.frames==frames-delay);
+    // Recover each player's level from its own recording. Both recordings
+    // should be present with independent attacks and a common release.
+    REQUIRE(energy(oboe,0,delay)>0);
+    const double high = std::sqrt(energy(duo,0,delay)/energy(oboe,0,delay));
+    std::vector<double> low(frames-delay);
+    for (int i=delay; i<frames; ++i)
+      low[i-delay] = duo.samples[i]-high*oboe.samples[i];
+    const double level = std::sqrt(std::inner_product(low.begin(),low.end(),low.begin(),0.) /
+                                   ((frames-delay)*energy(bassoon,0,frames-delay)));
+    CHECK(high>.1);
+    CHECK(level>.1);
+    if (midi==50) CHECK(level>high);
+    double error = 0;
+    for (int i=0; i<frames-delay; ++i)
+      error = std::max(error,std::abs(low[i]-level*bassoon.samples[i]));
+    CHECK(error<1e-10);
+  }
+}
+
 TEST_CASE("Bows, winds and brass sustain a whole ten-second phrase without gaps", "[desktop-tuner][voices]") {
   constexpr int rate = 24000, frames = 10 * rate;
   for (auto voice : {Voice::Violin, Voice::Violins, Voice::Viola, Voice::Cello, Voice::DoubleBass,
                      Voice::Piccolo, Voice::Flute, Voice::Oboe, Voice::Clarinet, Voice::Bassoon,
                      Voice::Trumpet, Voice::Horn, Voice::Trombone, Voice::Tuba, Voice::Strings,
-                     Voice::Woodwinds, Voice::Brass, Voice::Orchestra}) {
+                     Voice::Woodwinds, Voice::Brass, Voice::Orchestra,
+                     Voice::ChamberStrings, Voice::DoubleReeds, Voice::LowBrass}) {
     CAPTURE(static_cast<int>(voice));
     const int midi = voice == Voice::Piccolo ? 84 : voice == Voice::DoubleBass ? 40 : 60;
     const auto w = performanceNote({midi},442,rate,{voice},frames,3);
@@ -219,7 +274,8 @@ TEST_CASE("Piano, plucks and struck instruments decay without looping", "[deskto
   for (auto voice : {Voice::Piano, Voice::PizzViolin, Voice::PizzCello, Voice::PizzBass,
                      Voice::Timpani, Voice::Glockenspiel, Voice::Xylophone, Voice::Marimba, Voice::Chimes,
                      Voice::Harp, Voice::Mandolin, Voice::MandolinA50, Voice::Mandola,
-                     Voice::Steel, Voice::Nylon, Voice::Bass, Voice::Ukulele}) {
+                     Voice::Steel, Voice::Nylon, Voice::Bass, Voice::Ukulele,
+                     Voice::PizzStrings, Voice::MandolinTrio, Voice::Mallets}) {
     CAPTURE(static_cast<int>(voice));
     const auto note = performanceNote({72},440,rate,{voice},rate*10,1);
     REQUIRE(note.frames > 100);

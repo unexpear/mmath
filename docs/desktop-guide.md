@@ -71,9 +71,9 @@ At the end of the piece, increase the bar count to keep writing.
 
 ## Add parts and rehearse
 
-The arranger accepts 1 to 24 tracks and 1 to 64 bars of 4/4 at 48 to
-200 beats per minute. At 48 BPM the longest score lasts 5 minutes and
-20 seconds. The duration beside the tempo updates as you edit.
+The arranger accepts 1 to 48 tracks and 1 to 128 bars of 4/4 at 48 to
+200 beats per minute. At 48 BPM the longest score lasts 10 minutes and
+40 seconds. The duration beside the tempo updates as you edit.
 
 Select a track by its row or the menu above the grid. **Add track** inserts
 a piano part after it. **Duplicate** copies the notes and mix settings.
@@ -93,15 +93,31 @@ Press it again to hear later edits. If a recording was playing underneath,
 it resumes when the mix ends. Choose **Pause recording** to keep the
 recording paused while the mix continues.
 
-### Repeat or copy a section
+### Repeat or edit a passage
 
 1. Open **Passage** and select the first and last bars. Both are included.
 2. To rehearse, enable **Play this range only**, then **Loop** and
    **Play mix**. Clear the range checkbox to play the entire score again.
-3. To repeat written music, set **Copy to bar** to the first destination
+3. To repeat written music, choose **Copy bars** and set **Copy to bar** to the first destination
    bar. Select **Selected track only** for one part, or leave it clear
    for the whole ensemble. **Copy bars** overwrites destination notes and
    extends the score if needed. Undo works even when the ranges overlap.
+
+Use the menu below the range to make other edits. **Selected track only**
+limits the change to the current part. Leave it clear to include all
+tracks, even muted ones. Only notes starting inside the range change.
+
+- **Transpose** moves the passage up or down by semitones. Try +12 to
+  move a melody up an octave. The drum kit, snare and sleigh bells keep
+  their original keys. If a note or chord would go outside A0–C8, the
+  whole passage stays unchanged so you can choose a smaller shift.
+- **Shape dynamics** sets the touch of each attack. Try **First touch**
+  at 40% and **Last touch** at 90% for a crescendo. Reverse the values
+  for a diminuendo. Simultaneous attacks share the same touch. A single
+  attack uses the first value. Track levels, notes and styles stay intact.
+
+Choose **Apply transpose** or **Apply dynamics**, then press **Space**
+to listen. **Ctrl+Z** undoes the whole edit.
 
 **Go to bar** and the page buttons move around the piece. **Follow**
 keeps the current playback position visible. Moving manually turns it off.
@@ -109,6 +125,17 @@ Reducing the number of bars hides later music. Increase the count to
 bring it back, even after saving and reopening the file.
 
 ### Explore the examples
+
+Open **Six-Lanterns.mmusic** to hear the small ensembles. Each takes
+two bars alone, starting with chamber strings, then double reeds,
+pizzicato strings, low brass, mandolin trio and mallet ensemble. All six
+play together from bar 13. Choose them under **Sound** in Arrange or
+Music & tuner. Try the same chord at two different touch levels to hear
+how the balance changes.
+
+**Harbor-Lights.mmusic** has 32 parts over 80 bars. Listen for the
+mandolin trio at bar 17, the storm at bar 41 and the duet in bar 49.
+The opening theme returns in E major at bar 65. Try looping bars 65–72.
 
 Choose **Example** for the four-part starter. **Orchestra** loads
 *Northwind*, a 20-part score lasting about 55 seconds. Try soloing the
@@ -197,11 +224,12 @@ mmathen --players ./players.txt --builder-load "cello:Warm"
 
 Keep both the score and the WAV if you want to edit the music later.
 Open a score with **Open score**, **Arrange → Open** or drag it onto the
-window. Versions 1, 2 and 3 still open. Scores with Auto, modeled parts or
-saved player settings use version 3. Other scores save as version 2.
-Older builds cannot open Auto instruments. To keep an older copy, save
-under a new name before changing the source.
-Keep a separate copy for older apps or export a WAV for listening.
+window. Versions 1 through 4 open in this build. New ensembles, more than
+24 tracks, or any music beyond bar 64 require version 4. This includes
+later notes hidden by shortening the score. Other scores use version 3
+for Auto, modeled parts or saved player settings, and version 2 otherwise.
+Revision 12 cannot open version 4. Save under a new name if you want
+to keep a copy for an older app.
 
 Drop one file at a time. If the current score has unsaved changes, choose
 **Save and open** to save your draft first. **Cancel** keeps you in the

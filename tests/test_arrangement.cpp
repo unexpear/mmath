@@ -202,10 +202,101 @@ TEST_CASE("Copying a passage preserves offbeats, works in either direction and c
   CHECK(s.parts[0].at(511)==first.parts[0].at(7));
   CHECK(s.parts[1].at(504)==first.parts[1].at(0));
   const auto full=s;
-  CHECK_FALSE(s.copyBars(0,2,63));
+  CHECK_FALSE(s.copyBars(0,2,maxBars-1));
   CHECK_FALSE(s.copyBars(-1,1,0));
   CHECK_FALSE(s.copyBars(0,1,1,s.tracks()));
   CHECK(s==full);
+  REQUIRE(s.copyBars(0,1,maxBars-1));
+  CHECK(s.bars==maxBars);
+  CHECK(s.parts[0].at(2*maxBeats-1)==first.parts[0].at(7));
+}
+
+TEST_CASE("Transposing a passage moves whole chords or leaves the score untouched", "[arrange][passage]") {
+  Arrangement s;
+  s.parts[0].at(7)={64,-1,3};
+  s.parts[0].at(9)={60,0,0,72,Accent};
+  s.parts[1].at(15)={100,0,1};
+  s.parts[2].voice=Voice::ModelKit;
+  s.parts[2].at(8)={38};
+  s.parts[3].at(16)={108};
+  const auto original=s;
+  CHECK_FALSE(s.transposeBars(1,1,2)); // a chord tone would exceed C8
+  CHECK_FALSE(s.transposeBars(1,1,-40));
+  CHECK_FALSE(s.transposeBars(1,1,std::numeric_limits<int>::max()));
+  CHECK_FALSE(s.transposeBars(3,2,-1));
+  CHECK_FALSE(s.transposeBars(0,1,1,s.tracks()));
+  CHECK(s==original);
+  REQUIRE(s.transposeBars(1,1,12,0));
+  auto expected=original;
+  expected.parts[0].at(9).root=72;
+  CHECK(s==expected);
+  REQUIRE(s.transposeBars(1,1,-2));
+  expected.parts[0].at(9).root=70;
+  expected.parts[1].at(15).root=98;
+  CHECK(s==expected);
+  CHECK(s.valid());
+}
+
+TEST_CASE("Dynamics share the time of each attack and preserve rests, styles and other parts", "[arrange][passage]") {
+  Arrangement s;
+  s.parts[0].at(7)={60,-1,3,88};
+  s.parts[0].at(9)={60,-1,0,75,Staccato};
+  s.parts[0].at(10).length=3;
+  s.parts[1].at(11)={62,0,2,75,Legato};
+  s.parts[2].at(11)={65};
+  s.parts[2].at(15)={67};
+  s.parts[3].at(16)={72};
+  auto expected=s;
+  CHECK_FALSE(s.rampTouch(0,1,-1,100));
+  CHECK_FALSE(s.rampTouch(0,1,0,101));
+  CHECK_FALSE(s.rampTouch(0,1,0,100,-2));
+  CHECK_FALSE(s.rampTouch(0,0,0,100));
+  CHECK(s==expected);
+  REQUIRE(s.rampTouch(1,1,30,90));
+  expected.parts[0].at(9).touch=30;
+  expected.parts[1].at(11).touch=expected.parts[2].at(11).touch=50;
+  expected.parts[2].at(15).touch=90;
+  CHECK(s==expected);
+  REQUIRE(s.rampTouch(1,1,100,12,2));
+  expected.parts[2].at(11).touch=100;
+  expected.parts[2].at(15).touch=12;
+  REQUIRE(s.rampTouch(1,1,55,12,1));
+  expected.parts[1].at(11).touch=55;
+  CHECK(s==expected);
+}
+
+TEST_CASE("Extended arrangements preserve hidden notes and reopen dense orchestras", "[arrange][extended]") {
+  const std::string path="test-extended-arrangement.mmusic";
+  REQUIRE_FALSE(fs::exists(path));
+  const auto roundTrip=[&](const Arrangement& score) {
+    REQUIRE(saveArrangement(score,path));
+    std::string header;
+    std::ifstream(path)>>header;
+    CHECK(header=="MMathEn-4");
+    REQUIRE(openArrangement(path)==score);
+  };
+  Arrangement score;
+  score.parts.front().at(2*maxBeats-1)={108,-1,0};
+  roundTrip(score);
+  score.parts.front()={Voice::DoubleReeds};
+  roundTrip(score);
+  score.bars=maxBars;
+  score.parts.resize(maxParts);
+  score.parts.back().automatic=true;
+  score.parts.back().voice=Voice::Cello;
+  score.parts.back().player={{"bowForceScale",1.25}};
+  for (auto& p:score.parts)
+    for (int t=0;t<2*maxBeats;++t) p.at(t)={100,-1,0,100,Accent};
+  roundTrip(score);
+  CHECK(fs::file_size(path)>512*1024);
+  for (auto data:{"MMathEn-4 120 1 -1 1 0 0\n\"Grand piano\" 80 0 0 1 0\n1024 60 -1 1 77 0",
+                  "MMathEn-4 120 129 -1 1 0 0\n\"Grand piano\" 80 0 0 0 0",
+                  "MMathEn-3 120 65 -1 1 0 0\n\"Grand piano\" 80 0 0 0 0",
+                  "MMathEn-3 120 1 -1 1 0 0\n\"Grand piano\" 80 0 0 1 0\n512 60 -1 1 77 0"}) {
+    std::ofstream(path)<<data<<"\n";
+    CHECK_FALSE(openArrangement(path));
+  }
+  CHECK(fs::remove(path));
 }
 
 TEST_CASE("Old four-part scores migrate without moving notes, including inactive bars", "[arrange]") {
@@ -246,20 +337,21 @@ TEST_CASE("A selected passage starts with the held instrument and ends on the ab
   s.parts.resize(maxParts);
   auto& part=s.parts.back();
   part.voice=Voice::Horn;
-  part.at(496)={57,-1,8};
-  part.at(511)={62,-1,0};
-  CHECK(part.endTick(496,512)==511);
+  constexpr int end=2*maxBeats;
+  part.at(end-16)={57,-1,8};
+  part.at(end-1)={62,-1,0};
+  CHECK(part.endTick(end-16,end)==end-1);
   std::atomic<float> progress{0};
-  const auto mix=renderArrangement(s,440,8000,running,{63,64},&progress);
+  const auto mix=renderArrangement(s,440,8000,running,{maxBars-1,maxBars},&progress);
   REQUIRE(mix.frames==40000);
   CHECK(progress.load()==1);
   CHECK(std::any_of(mix.samples.begin(),mix.samples.begin()+16000,[](double v){ return std::abs(v)>.001; }));
   CHECK(std::any_of(mix.samples.end()-8000,mix.samples.end(),[](double v){ return std::abs(v)>.001; }));
   part.muted=true;
-  const auto audition=renderArrangement(s,440,8000,running,{},nullptr,{23,511});
+  const auto audition=renderArrangement(s,440,8000,running,{},nullptr,{maxParts-1,end-1});
   CHECK(audition.frames==5000);
-  CHECK_FALSE(renderArrangement(s,440,8000,running,{64,65}).frames);
-  CHECK_FALSE(renderArrangement(s,440,8000,running,{},nullptr,{24,511}).frames);
+  CHECK_FALSE(renderArrangement(s,440,8000,running,{maxBars,maxBars+1}).frames);
+  CHECK_FALSE(renderArrangement(s,440,8000,running,{},nullptr,{maxParts,end-1}).frames);
 }
 
 TEST_CASE("Passage controls follow the performed duration across a bar line", "[arrange]") {
@@ -392,7 +484,7 @@ TEST_CASE("A modeled player and a recording share the beat grid and retain indep
   CHECK(reset.channel(1)!=modeledPart);
 }
 
-TEST_CASE("A full mixed orchestra peaks safely on the final eighth of a 64-bar score", "[arrange][models]") {
+TEST_CASE("A full mixed orchestra peaks safely on the final eighth of the longest score", "[arrange][models]") {
   Arrangement score;
   score.bars=maxBars;
   score.parts.resize(maxParts);

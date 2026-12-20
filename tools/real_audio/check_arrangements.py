@@ -70,20 +70,22 @@ def main():
         if not filecmp.cmp(built_in, editable, shallow=False):
             raise RuntimeError("The editable Northwind score and the built-in orchestra differ")
         render(scores / "River-Suite.mmusic", "River-Suite", 84, 24, 64)
+        render(scores / "Six-Lanterns.mmusic", "Six-Lanterns", 132, 6, 20)
+        render(scores / "Harbor-Lights.mmusic", "Harbor-Lights", 120, 32, 80)
 
         # One event on the final eighth of every bar, all on the last track.
         full = work / "long.mmusic"
-        full.write_text("MMathEn-2 48 64 -1 24 0 0\n" + '"Grand piano" 80 0 0 0\n' * 23 +
-                        '"Pure tone" 80 0 0 64\n' +
-                        "".join(f"{b*8+7} 69 -1 0 80 0\n" for b in range(64)))
-        longest = render(full, "longest", 48, 24, 64)
+        full.write_text("MMathEn-4 48 128 -1 48 0 0\n" + '"Grand piano" 80 0 0 0 0\n' * 47 +
+                        '"Pure tone" 80 0 0 128 0\n' +
+                        "".join(f"{b*8+7} 69 -1 0 80 0\n" for b in range(128)))
+        longest = render(full, "longest", 48, 48, 128)
         with wave.open(str(longest), "rb") as wav:
             wav.setpos(wav.getnframes() - 24000)
             if not audible_stereo(wav.readframes(24000)):
-                raise RuntimeError("The last offbeat on track 24 was cut off")
+                raise RuntimeError("The last offbeat on track 48 was cut off")
 
         damaged = work / "damaged.mmusic"
-        damaged.write_text(full.read_text().replace("511 69", "503 69"))
+        damaged.write_text(full.read_text().replace("1023 69", "1015 69"))
         proc = subprocess.run([exe, damaged, "--capture", "bad.png", "--seconds", "0.3",
                                "--export", editable], cwd=work, env=env, timeout=90)
         if proc.returncode != 4 or not filecmp.cmp(built_in, editable, shallow=False):

@@ -2,6 +2,7 @@
 #include "model_voice.h"
 
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace app::music {
@@ -331,6 +332,75 @@ SectionParts brassParts(int midi) {
   if (midi < 67) return {Voice::Horn, Voice::Trombone, 0};
   return {Voice::Trumpet, Voice::Horn, -1};
 }
+
+// The register is where this instrument plays the written note at full
+// strength. At either edge of the keyboard one player always carries it.
+struct Seat {
+  Voice voice;
+  int low, high;
+  double soft, firm, delayMs;
+};
+
+std::span<const Seat> ensemble(Voice voice) {
+  static constexpr Seat chamber[] = {
+    {Voice::Cello, 21, 58, .90, .76, 5}, {Voice::Viola, 48, 72, .76, .59, 12},
+    {Voice::Violin, 55, 108, .64, .94, 0}};
+  static constexpr Seat pizzicato[] = {
+    {Voice::PizzBass, 21, 47, .78, .91, 8}, {Voice::PizzCello, 36, 65, .94, .72, 0},
+    {Voice::PizzViolin, 55, 108, .56, .88, 4}};
+  static constexpr Seat reeds[] = {
+    {Voice::Bassoon, 21, 69, .91, .75, 10}, {Voice::Oboe, 58, 108, .60, .95, 0}};
+  static constexpr Seat brass[] = {
+    {Voice::Tuba, 21, 48, .81, .92, 11}, {Voice::Trombone, 36, 64, .53, 1., 0},
+    {Voice::Horn, 43, 108, .97, .72, 6}};
+  static constexpr Seat trio[] = {
+    {Voice::Mandola, 21, 69, .97, .74, 10}, {Voice::Mandolin, 55, 108, .82, .95, 0},
+    {Voice::MandolinA50, 55, 108, .65, .84, 5}};
+  static constexpr Seat mallets[] = {
+    {Voice::Marimba, 21, 80, 1., .78, 0}, {Voice::Xylophone, 67, 108, .29, .90, 4},
+    {Voice::Glockenspiel, 79, 108, .28, .54, 7}};
+  switch (voice) {
+    case Voice::ChamberStrings: return chamber;
+    case Voice::PizzStrings: return pizzicato;
+    case Voice::DoubleReeds: return reeds;
+    case Voice::LowBrass: return brass;
+    case Voice::MandolinTrio: return trio;
+    case Voice::Mallets: return mallets;
+    default: return {};
+  }
+}
+
+// Fade from unison into a quieter octave double over five semitones.
+// Once the octave is out of register too, let that player drop out.
+template <class Play>
+bool playEnsemble(std::span<const Seat> seats, int midi, double touch, double seconds,
+                  const Play& play) {
+  const auto balance = [&](const Seat& seat) {
+    const int gap = std::clamp(midi,seat.low,seat.high) - midi;
+    const double distance = std::abs(gap);
+    const double blend = ease(std::min(1.,distance/5.));
+    const double fade = ease(std::clamp((17.-distance)/5.,0.,1.));
+    const double weight = std::lerp(seat.soft,seat.firm,touch);
+    struct Balance { double unison, support; int pitch; };
+    return Balance{weight*(1-blend),weight*.45*blend*fade,midi+(gap>0 ? 12 : -12)};
+  };
+  double power = 0;
+  for (const auto& seat : seats) {
+    const auto b = balance(seat);
+    power += b.unison*b.unison + b.support*b.support;
+  }
+  // Keep overall power similar as seats enter, and tighten the timing
+  // on short articulations so supporting players finish with the lead.
+  const double scale = .90/std::sqrt(power);
+  for (const auto& seat : seats) {
+    const auto b = balance(seat);
+    const double delay = .001*seat.delayMs*std::min(1.,seconds/.100);
+    if (!play(seat.voice,midi,scale*b.unison,delay) ||
+        !play(seat.voice,b.pitch,scale*b.support,delay)) return false;
+  }
+  return true;
+}
+
 mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate,
                        const Performance& p, bool arpeggiate, bool strum, int requested, int variation) {
   if (notes.empty() || notes.size() > (arpeggiate ? 8u : 6u) || !std::isfinite(a4) || a4 < 430 || a4 > 450 ||
@@ -338,6 +408,7 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
       p.touch < 0 || p.touch > 1 || p.stepMs < 150 || p.stepMs > 900 || (arpeggiate && strum) ||
       requested > 10*sampleRate || variation < 0 || variation > 8) return {};
   const bool arranged = requested > 0;
+  const auto seats = ensemble(p.voice);
   const auto* pair=p.automatic ? voicePair(p.voice) : nullptr;
   if (p.automatic && (!pair || p.voice!=pair->recording || !p.player.empty())) return {};
   if (p.voice == Voice::Sine && !arranged)
@@ -347,7 +418,7 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
     for (float level : p.sections)
       if (!std::isfinite(level) || level < 0 || level > 1) return {};
   }
-  const bool drums=p.voice==Voice::ModelKit || p.voice==Voice::ModelSnare || p.voice==Voice::ModelSleigh;
+  const bool drums=unpitched(p.voice);
   for (int midi : notes)
     if (midi < 21 || midi > 108 || (!drums && tuner::frequency(midi, a4) >= sampleRate / 2.0)) return {};
 
@@ -398,7 +469,8 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
       const auto* r = nearest(voice, pitch);
       if (!r || static_cast<std::uint64_t>(r->start + r->frames) > bank::frames) return false;
       const int offset = frames(delay);
-      const int count = playNote(out,*r,pitch,a4,p.touch,start+offset,length-offset,gain*level,arranged,variation);
+      const int count = playNote(out,*r,pitch,a4,p.touch,start+offset,length-offset,
+                                 gain*level,arranged || !seats.empty(),variation);
       if (count) rendered = std::max(rendered,start+offset+count);
       return true;
     };
@@ -420,7 +492,10 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
                 part(percussion, midi, p.sections[3] * .78, 0);
         break;
       }
-      default: ready = part(p.voice,midi,1,0); break;
+      default:
+        ready = seats.empty() ? part(p.voice,midi,1,0) :
+            playEnsemble(seats,midi,p.touch,double(length)/sampleRate,part);
+        break;
     }
     if (!ready) return {};
     start += interval;

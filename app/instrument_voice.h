@@ -17,7 +17,8 @@ enum class Voice {
   ModelViolin, ModelViola, ModelCello, ModelBass, ModelGuitar, ModelPizzBass,
   ModelHarp, ModelHarpsichord, ModelElectricGuitar, ModelPiano, ModelGlockenspiel,
   ModelCelesta, ModelChimes, ModelHandbells, ModelSnare, ModelKit, ModelSleigh,
-  ModelFlute, ModelClarinet, ModelAltoSax, ModelTrumpet, ModelTrombone
+  ModelFlute, ModelClarinet, ModelAltoSax, ModelTrumpet, ModelTrombone,
+  ChamberStrings, PizzStrings, DoubleReeds, LowBrass, MandolinTrio, Mallets
 };
 struct VoiceInfo { Voice voice; const char* name; };
 inline constexpr VoiceInfo voices[] = {
@@ -47,7 +48,10 @@ inline constexpr VoiceInfo voices[] = {
   {Voice::ModelSnare, "Model snare drum"}, {Voice::ModelKit, "Model drum kit"},
   {Voice::ModelSleigh, "Model sleigh bells"}, {Voice::ModelFlute, "Model flute"},
   {Voice::ModelClarinet, "Model clarinet"}, {Voice::ModelAltoSax, "Model alto sax"},
-  {Voice::ModelTrumpet, "Model trumpet"}, {Voice::ModelTrombone, "Model trombone"}
+  {Voice::ModelTrumpet, "Model trumpet"}, {Voice::ModelTrombone, "Model trombone"},
+  {Voice::ChamberStrings, "Chamber strings"}, {Voice::PizzStrings, "Pizzicato strings"},
+  {Voice::DoubleReeds, "Double reeds"}, {Voice::LowBrass, "Low brass"},
+  {Voice::MandolinTrio, "Mandolin trio"}, {Voice::Mallets, "Mallet ensemble"}
 };
 
 inline constexpr Voice defaultVoice(int instrument) {
@@ -72,6 +76,9 @@ inline constexpr const char* sectionNames[] = {"Strings", "Woodwinds", "Brass", 
 // by stable field key, independently of the user's saved player library.
 using PlayerSettings = std::map<std::string,double>;
 constexpr bool modeled(Voice v) { return v >= Voice::ModelViolin && v <= Voice::ModelTrombone; }
+constexpr bool unpitched(Voice v) {
+  return v==Voice::ModelKit || v==Voice::ModelSnare || v==Voice::ModelSleigh;
+}
 Voice playerVoice(mmathen::PlayerInstrument instrument);
 mmathen::PlayerInstrument playerInstrument(Voice model);
 bool validPlayer(Voice voice, const PlayerSettings& values);

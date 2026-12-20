@@ -21,6 +21,9 @@ struct ArrangePanel {
   // Step entry can move the selection before the mixer receives Listen.
   int listenTick() { return std::exchange(auditionTick,std::nullopt).value_or(tick); }
   int fromBar = 1, throughBar = 4, destination = 5;
+  enum PassageEdit { Copy, Transpose, Dynamics };
+  int passageEdit = Copy, semitones = 2, firstTouch = 45, lastTouch = 90;
+  bool pitchRejected = false;
   bool singleTrack = false, useRange = false, follow = true, reveal = true;
   BarRange playbackRange() const {
     return useRange ? BarRange{fromBar-1,throughBar} : BarRange{0,score.bars};
@@ -39,6 +42,9 @@ struct ArrangePanel {
     follow=reveal=true;
     fromBar=1;
     throughBar=std::min(4,score.bars);
+    destination=throughBar+1;
+    passageEdit=Copy;
+    singleTrack=false;
     useRange=false;
     dragStart.reset();
   }
@@ -150,7 +156,7 @@ struct ArrangePanel {
   }
 
   void trackControls() {
-    const auto width = soundWidth() + ImGui::CalcTextSize("24  ").x;
+    const auto width = soundWidth() + ImGui::CalcTextSize("48  ").x;
     ImGui::SetNextItemWidth(width);
     const auto name=[&](int t) { return std::to_string(t+1)+"  "+trackSound(score.parts[t]); };
     if (ImGui::BeginCombo("##track",name(track).c_str(),ImGuiComboFlags_HeightLarge)) {
@@ -176,8 +182,68 @@ struct ArrangePanel {
     if (action("Up",track>0) && score.moveTrack(track,track-1)) { --track; reveal=true; }
     if (action("Down",track+1<score.tracks()) && score.moveTrack(track,track+1)) { ++track; reveal=true; }
     if (action("Remove",score.tracks()>1) && score.removeTrack(track)) { clampSelection(); reveal=true; }
-    ui::sameLineIfFits(ImGui::CalcTextSize("24 / 24 tracks").x);
+    ui::sameLineIfFits(ImGui::CalcTextSize("48 / 48 tracks").x);
     ImGui::TextDisabled("%d / %d tracks",score.tracks(),maxParts);
+  }
+
+  void passageControls() {
+    ui::caption("Use bar numbers, including both ends.");
+    const auto slider=[](const char* id,int& value,int lo,int hi,const char* label) {
+      ImGui::SetNextItemWidth(-1);
+      return ImGui::SliderInt(id,&value,lo,hi,label,ImGuiSliderFlags_AlwaysClamp);
+    };
+    if (slider("##from",fromBar,1,score.bars,"First bar %d")) pitchRejected=false;
+    throughBar=std::max(fromBar,throughBar);
+    if (slider("##through",throughBar,fromBar,score.bars,"Last bar %d")) pitchRejected=false;
+    ImGui::Checkbox("Play this range only",&useRange);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loop repeats the range. WAV export always uses the full score.");
+    ImGui::Separator();
+    constexpr const char* tools[]={"Copy bars","Transpose","Shape dynamics"};
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::Combo("##passage-edit",&passageEdit,tools,IM_ARRAYSIZE(tools))) pitchRejected=false;
+    if (score.tracks()>1 && ImGui::Checkbox("Selected track only",&singleTrack)) pitchRejected=false;
+    const int part=singleTrack || score.tracks()==1 ? track : -1;
+    const int from=fromBar-1, count=throughBar-from;
+    if (part>=0) ImGui::TextWrapped("Track %d  /  %s",track+1,trackSound(score.parts[track]));
+    else ImGui::TextWrapped("All %d tracks, including muted parts",score.tracks());
+    bool enabled=true;
+    if (passageEdit==Copy) {
+      destination=std::clamp(destination,1,maxBars-count+1);
+      slider("##dest",destination,1,maxBars-count+1,"Copy to bar %d");
+      ui::caption("Overwrites destination notes. Undo is available.");
+      enabled=destination!=fromBar;
+    } else {
+      bool notes=false;
+      for (int i=0; i<score.tracks() && !notes; ++i) {
+        if ((part>=0 && i!=part) || (passageEdit==Transpose && unpitched(score.parts[i].voice))) continue;
+        for (int t=8*from; t<8*throughBar; ++t)
+          if (score.parts[i].at(t).root) { notes=true; break; }
+      }
+      enabled=notes;
+      if (passageEdit==Transpose) {
+        if (slider("##semitones",semitones,-24,24,"%+d semitones")) pitchRejected=false;
+        enabled=enabled && semitones!=0;
+        ui::caption("Moves notes and chords together. Skips the drum kit, snare and sleigh bells.");
+        if (pitchRejected) ImGui::TextWrapped("A note would fall outside A0 to C8. Choose a smaller shift.");
+      } else {
+        slider("##first-touch",firstTouch,0,100,"First touch %d%%");
+        slider("##last-touch",lastTouch,0,100,"Last touch %d%%");
+        ui::caption("Replaces touch from the first attack to the last. A single attack uses First touch.");
+      }
+      if (!notes) ImGui::TextWrapped("No matching notes start in these bars.");
+    }
+    ImGui::BeginDisabled(!enabled);
+    if (ImGui::Button(passageEdit==Copy ? "Copy bars" : passageEdit==Transpose ? "Apply transpose" : "Apply dynamics")) {
+      if (passageEdit==Copy) score.copyBars(from,count,destination-1,part);
+      else if (passageEdit==Transpose) pitchRejected=!score.transposeBars(from,count,semitones,part);
+      else score.rampTouch(from,count,firstTouch,lastTouch,part);
+      if (!pitchRejected) {
+        tick=8*(passageEdit==Copy ? destination-1 : from);
+        follow=false;
+        ImGui::CloseCurrentPopup();
+      }
+    }
+    ImGui::EndDisabled();
   }
 
   void grid(int playing) {
@@ -186,8 +252,8 @@ struct ArrangePanel {
     const auto width=ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ScrollbarSize;
     float nameWidth=0;
     for (const auto& v:voices) nameWidth=std::max(nameWidth,ImGui::CalcTextSize(v.name).x);
-    nameWidth+=ImGui::CalcTextSize("24  ").x+16*u;
-    const auto minCell=ImGui::CalcTextSize("Bar 64").x+9*u;
+    nameWidth+=ImGui::CalcTextSize("48  ").x+16*u;
+    const auto minCell=ImGui::CalcTextSize(score.bars>=100 ? "Bar 128" : "Bar 64").x+9*u;
     const int ticks=score.bars*8;
     const int available=std::max(1,int((width-nameWidth)/(gap+minCell)));
     const int page=std::min(ticks,available>=8 ? 8*std::min(4,available/8) : available>=4 ? 4 : available);
@@ -211,34 +277,17 @@ struct ArrangePanel {
     ui::sameLineIfFits(ui::checkWidth("Follow"));
     ImGui::Checkbox("Follow",&follow);
     ui::sameLineIfFits(ui::buttonWidth("Passage..."));
-    if (ImGui::Button("Passage...")) ImGui::OpenPopup("passage");
+    if (ImGui::Button("Passage...")) {
+      pitchRejected=false;
+      ImGui::OpenPopup("passage");
+    }
+    ImGui::SetNextWindowSize({std::min(356*u,ImGui::GetIO().DisplaySize.x-20),0});
     if (ImGui::BeginPopup("passage")) {
-      ui::caption("Use bar numbers, including both ends.");
-      ImGui::SetNextItemWidth(246*u);
-      ImGui::SliderInt("##from",&fromBar,1,score.bars,"First bar %d",ImGuiSliderFlags_AlwaysClamp);
-      throughBar=std::max(fromBar,throughBar);
-      ImGui::SetNextItemWidth(246*u);
-      ImGui::SliderInt("##through",&throughBar,fromBar,score.bars,"Last bar %d",ImGuiSliderFlags_AlwaysClamp);
-      ImGui::Checkbox("Play this range only",&useRange);
-      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loop repeats the range. WAV export always uses the full score.");
-      ImGui::Separator();
-      const int count=throughBar-fromBar+1;
-      destination=std::clamp(destination,1,maxBars-count+1);
-      ImGui::SetNextItemWidth(246*u);
-      ImGui::SliderInt("##dest",&destination,1,maxBars-count+1,"Copy to bar %d",ImGuiSliderFlags_AlwaysClamp);
-      ImGui::Checkbox("Selected track only",&singleTrack);
-      ui::caption("Overwrites destination notes. Undo is available.");
-      ImGui::BeginDisabled(destination==fromBar);
-      if (ImGui::Button("Copy bars")) {
-        score.copyBars(fromBar-1,count,destination-1,singleTrack ? track : -1);
-        jump(8*(destination-1));
-        ImGui::CloseCurrentPopup();
-      }
-      ImGui::EndDisabled();
+      passageControls();
       ImGui::EndPopup();
     }
     if (useRange) {
-      ui::sameLineIfFits(ImGui::CalcTextSize("Play bars 64 to 64").x);
+      ui::sameLineIfFits(ImGui::CalcTextSize("Play bars 128 to 128").x);
       ImGui::TextColored(ui::accent,"Play bars %d to %d",fromBar,throughBar);
     }
     if (playing>=0) {
@@ -351,6 +400,7 @@ struct ArrangePanel {
       for (const auto& item : voices) {
         const auto* pair=voicePair(item.voice);
         if (pair && modeled(item.voice)) continue;
+        if (item.voice==Voice::ChamberStrings) ImGui::SeparatorText("Small ensembles");
         const bool here = item.voice == (current ? current->recording : part.voice);
         if (ui::wrappedSelectable(instrumentName(item.voice), here) && !here) {
           part.voice=item.voice;

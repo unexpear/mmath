@@ -269,22 +269,24 @@ step at the end of a score. Left and Right move by one cell, or by a bar
 with Shift. Up and Down select tracks. Delete or Backspace clears one
 cell. Active text fields, popups and Tab navigation take priority.
 
-Try [River Suite](../examples/arrangements/River-Suite.mmusic) for a
-three-minute piece using all 24 tracks and 64 bars. Open the score or
+Try [Harbor Lights](../examples/arrangements/Harbor-Lights.mmusic) for a
+32-track orchestra across 80 bars. [Six Lanterns](../examples/arrangements/Six-Lanterns.mmusic)
+introduces the six small ensembles one at a time. [River Suite](../examples/arrangements/River-Suite.mmusic)
+is a three-minute piece with 24 tracks and 64 bars. Open the score or
 drop it on the app. For shorter examples, try
 [First Light](../examples/arrangements/First-Light.mmusic) or
 [Orchard Reel](../examples/arrangements/Orchard-Reel.mmusic).
 
 ### Building a score
 
-1. Set the tempo from 48 to 200 BPM and choose 1 to 64 bars of 4/4.
-   At the slowest tempo 64 bars last 5 minutes and 20 seconds.
+1. Set the tempo from 48 to 200 BPM and choose 1 to 128 bars of 4/4.
+   At the slowest tempo 128 bars last 10 minutes and 40 seconds.
    Reducing the bar count preserves hidden notes, even after saving.
 2. Select a row by name or use the track selector above the grid.
    **Add track** inserts an empty piano part after the selected one.
    **Duplicate** copies the part and its mix settings. Use **Up** and
    **Down** to reorder the parts. **Remove** deletes the selected part.
-   The score keeps at least one track.
+   The score supports 1 to 48 tracks.
 3. Pick a cell, then choose a pitch on the keyboard. **&** marks the
    eighth note between two numbered beats. Choose **Voicing** for
    single notes or chords. **Beats** sets the maximum hold to half a
@@ -299,6 +301,11 @@ drop it on the app. For shorter examples, try
    the destination and extends the score if needed. Check **Selected
    track only** to copy a single part. Use **Ctrl Z** and **Ctrl Y** to
    undo and redo edits.
+5. For a key change, select **Transpose** under **Passage**. The whole
+   edit is rejected if any chord tone would fall outside A0–C8. Unpitched
+   percussion keeps its key mapping. **Shape dynamics** interpolates touch
+   between the first and last attacks on a common timeline. Both operations
+   leave notes that started before the selection unchanged.
 
 ### Shaping the performance
 
@@ -328,9 +335,12 @@ from the selected bar. Press **Stop** or Space to end playback. An
 underlying recording resumes after the mix. Press **Play mix** again to
 hear edits made during playback.
 
-**Save** uses version 3 for automatic parts, models and saved player
-settings. Other scores use version 2. Versions 1 and 2 still open. Each
-version 3 track includes a field count after its event count, followed by
+**Save** uses version 4 for new ensembles, more than 24 parts or bars
+beyond 64, including hidden edits. Version 4 supports 48 tracks and 1,024
+eighth notes per track. The size limit is 2 MiB. Versions 1–3 still open
+with their original bounds. Smaller scores using earlier voices keep
+version 3 for automatic parts, models and saved player settings, and
+version 2 otherwise. Each version 3 or 4 track includes a field count after its event count, followed by
 quoted player keys and numeric values. An automatic part prefixes the
 recording name with `Auto `. Existing names keep their original meaning.
 Player settings stay with the track while comparing sources and take
@@ -360,8 +370,9 @@ build/mmathen_app examples/arrangements/River-Suite.mmusic --export River-Suite.
 ```
 
 Use `python3 tools/real_audio/check_arrangements.py --exe build/mmathen_app`
-to verify these renders, the legacy score format, the final eighth note
-of a 320-second score, the mixed-engine example and recovery after an invalid file.
+to verify these renders, the new ensemble examples, the legacy score
+format, the last eighth note of a 640-second score, the mixed-engine
+example and recovery after an invalid file.
 
 Run `python3 tools/real_audio/check_builder_audio.py --exe build/mmathen_app`
 to check all 22 Player Builder previews and mute. The test records the

@@ -15,6 +15,11 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
 
 - **Write music** with **Arrange → Blank**. Set **Step entry** to
   **Beat** and click a melody on the piano. Press **Space** to listen.
+  Use **Passage** to copy bars, transpose a phrase or add a crescendo.
+- **Try the six small ensembles** in [Six Lanterns](examples/arrangements/Six-Lanterns.mmusic).
+  Hear each group on its own, then listen to the combined arrangement
+  from bar 13. [Harbor Lights](examples/arrangements/Harbor-Lights.mmusic)
+  uses all six groups across a 32-track, 80-bar score.
 - **Hear an orchestra** with **Arrange → Orchestra → Play mix**.
   Open [River Suite](examples/arrangements/River-Suite.mmusic) to
   explore a 24-part score. [Northwind](examples/arrangements/Northwind.mmusic),
@@ -31,7 +36,8 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
   Mark a phrase with **A** and **B** and turn on **Loop**.
 
 Save a `.mmusic` score to keep editing your parts. Export a WAV for
-listening in another app.
+listening in another app. The arranger supports up to 48 tracks and
+128 bars. The new ensembles and extended scores need a version 4 reader.
 
 ![Search for step entry in the Arrange help panel](docs/images/help.png)
 
