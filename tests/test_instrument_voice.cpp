@@ -1,0 +1,248 @@
+#include <catch2/catch_test_macros.hpp>
+#include "../app/instrument_voice.h"
+
+#include <numeric>
+
+namespace {
+using namespace app::music;
+
+double energy(const mmathen::WavData& w, int begin, int end) {
+  const auto start = w.samples.begin() + begin;
+  return std::inner_product(start, w.samples.begin()+end, start, 0.0) / (end-begin);
+}
+
+double component(const mmathen::WavData& w, double hz, int offset = 0) {
+  const double phase = 2 * std::numbers::pi * hz / w.rate.value();
+  double real = 0, imag = 0;
+  for (int i = offset+2400; i < offset+21600; ++i) {
+    real += w.samples[i] * std::cos(phase * i);
+    imag += w.samples[i] * std::sin(phase * i);
+  }
+  return std::hypot(real,imag);
+}
+
+TEST_CASE("Instrument previews have distinct sounds and bounded output", "[desktop-tuner][voices]") {
+  using namespace app::tuner;
+  CHECK(defaultVoice(General) == Voice::Sine);
+  CHECK(defaultVoice(Guitar) == Voice::Steel);
+  CHECK(defaultVoice(Mandolin) == Voice::Mandolin);
+  CHECK(defaultVoice(Mandola) == Voice::Mandola);
+  CHECK(defaultVoice(DoubleBass) == Voice::DoubleBass);
+  CHECK(defaultVoice(Orchestra) == Voice::Orchestra);
+  CHECK(defaultVoice(Piano) == Voice::Piano);
+  std::vector<std::vector<double>> played;
+  for (const auto& [voice,label] : voices) {
+    CAPTURE(label);
+    const auto note = instrumentTones({60}, 440, 48000, {voice});
+    // Short plucks can end before the two-second preview limit.
+    REQUIRE(note.frames >= 12000);
+    REQUIRE(note.frames <= 96000);
+    REQUIRE(note.samples.size() == note.frames);
+    CHECK(note.channels == 1);
+    CHECK(note.samples.front() == 0);
+    CHECK(note.samples.back() == 0);
+    CHECK(energy(note,0,std::min(24000,static_cast<int>(note.frames))) > 1e-6);
+    for (const auto& old : played) CHECK(note.samples != old);
+    played.push_back(note.samples);
+    const auto chord = instrumentTones({40,45,50,55,59,64},442,44100,{voice,1});
+    REQUIRE(chord.frames > 22050);
+    REQUIRE(chord.frames <= 88200);
+    CHECK(std::all_of(chord.samples.begin(), chord.samples.end(),
+                      [](double v){ return std::isfinite(v) && std::abs(v) <= .620001; }));
+  }
+}
+
+TEST_CASE("Recorded piano follows the A4 reference and touch at multiple rates", "[desktop-tuner][voices]") {
+  for (int rate : {24000, 44100, 48000, 96000}) {
+    for (double hz : {430.,450.}) {
+      CAPTURE(rate, hz);
+      const auto piano = instrumentTones({69}, hz, rate, {Voice::Piano});
+      REQUIRE(piano.frames == static_cast<std::size_t>(rate*2));
+      CHECK(component(piano,hz) > component(piano,440) * 2);
+    }
+  }
+  const auto soft = instrumentTones({60},440,48000,{Voice::Piano,0});
+  const auto firm = instrumentTones({60},440,48000,{Voice::Piano,1});
+  CHECK(energy(soft,0,24000) < energy(firm,0,24000));
+  CHECK(instrumentTones({60,67},442,48000,{Voice::Sine},true).samples ==
+        referenceTones({60,67},442,48000,true).samples);
+}
+
+TEST_CASE("Strumming staggers string attacks and arpeggios leave room for the final note", "[desktop-tuner][voices]") {
+  const Performance guitar{Voice::Steel};
+  const auto down = instrumentTones({40,47,52},440,48000,guitar,false,true);
+  const auto up = instrumentTones({52,47,40},440,48000,guitar,false,true);
+  const auto chord = instrumentTones({40,47,52},440,48000,guitar);
+  REQUIRE(down.frames == 96000);
+  CHECK(down.samples != chord.samples);
+  CHECK(down.samples != up.samples);
+  for (int ms : {150,400,900}) {
+    CAPTURE(ms);
+    const auto run = instrumentTones({60,64,67},440,48000,{Voice::Piano,.7f,ms},true);
+    const int last = 2*ms*48;
+    REQUIRE(run.frames == static_cast<std::size_t>(last+38400));
+    CHECK(energy(run,last+28800,last+33600) > 1e-7);
+    CHECK(run.samples.back() == 0);
+  }
+}
+
+TEST_CASE("Preview validation rejects invalid notes, controls and sample rates", "[desktop-tuner][voices]") {
+  const auto nan = std::numeric_limits<float>::quiet_NaN();
+  for (auto voice : {Voice::Sine, Voice::Piano, Voice::Bass}) {
+    CHECK(instrumentTones({},440,48000,{voice}).samples.empty());
+    CHECK(instrumentTones({40,50,60,61,62,63,64},440,48000,{voice}).samples.empty());
+    CHECK(instrumentTones({20},440,48000,{voice}).samples.empty());
+    CHECK(instrumentTones({109},440,48000,{voice}).samples.empty());
+    CHECK(instrumentTones({108},440,8000,{voice}).samples.empty());
+    CHECK(instrumentTones({48},nan,48000,{voice}).samples.empty());
+    CHECK(instrumentTones({48},440,48000,{voice,nan}).samples.empty());
+    CHECK(instrumentTones({48},440,48000,{voice,.5f,-1},true).samples.empty());
+    CHECK(instrumentTones({48},440,0,{voice}).samples.empty());
+    CHECK(instrumentTones({48},440,48000,{voice},true,true).samples.empty());
+  }
+}
+
+TEST_CASE("A short pluck releases the playback device promptly", "[desktop-tuner][voices]") {
+  const auto high = instrumentTones({88},440,48000,{Voice::Steel});
+  REQUIRE(high.frames == high.samples.size());
+  REQUIRE(high.frames > 12000);
+  CHECK(high.frames < 48000);
+  CHECK(high.samples.back() == 0);
+  CHECK(high.samples[high.frames-2] != 0);
+}
+
+TEST_CASE("The mandolin bank covers both recorded instruments on all four courses", "[desktop-tuner][voices]") {
+  for (int midi : {55,62,69,76}) {
+    CAPTURE(midi);
+    const auto a = instrumentTones({midi},440,48000,{Voice::Mandolin});
+    const auto b = instrumentTones({midi},440,48000,{Voice::MandolinA50});
+    const auto steel = instrumentTones({midi},440,48000,{Voice::Steel});
+    CHECK(a.samples != b.samples);
+    for (const auto* note : {&a,&b}) {
+      REQUIRE(note->frames >= 21600);
+      CHECK(note->samples != steel.samples);
+      const double fundamental = component(*note,app::tuner::frequency(midi));
+      CHECK(fundamental > component(*note,app::tuner::frequency(midi-1)));
+      CHECK(fundamental > component(*note,app::tuner::frequency(midi+1)));
+    }
+  }
+}
+
+TEST_CASE("Orchestra balance sums independent sections across registers", "[desktop-tuner][voices]") {
+  Performance p{Voice::Orchestra};
+  p.sections.fill(0);
+  CHECK(instrumentTones({60},440,24000,p).samples.empty());
+  p.sections[0] = std::numeric_limits<float>::infinity();
+  CHECK(instrumentTones({60},440,24000,p).samples.empty());
+  for (int midi : {28,47,58,65,76,86}) {
+    CAPTURE(midi);
+    p.sections = {.35f,.2f,.3f,.4f};
+    const auto mix = instrumentTones({midi},440,24000,p);
+    REQUIRE(mix.frames > 2400);
+    std::vector<double> sum(mix.frames);
+    for (std::size_t i = 0; i < p.sections.size(); ++i) {
+      auto solo = p;
+      solo.sections.fill(0);
+      solo.sections[i] = p.sections[i];
+      const auto part = instrumentTones({midi},440,24000,solo);
+      REQUIRE(part.frames > 2400);
+      REQUIRE(part.frames <= sum.size());
+      CHECK(energy(part,0,2400) > 1e-10);
+      for (std::size_t j = 0; j < part.frames; ++j) sum[j] += part.samples[j];
+    }
+    double error = 0;
+    for (std::size_t j = 0; j < mix.frames; ++j)
+      error = std::max(error, std::abs(mix.samples[j]-sum[j]));
+    CHECK(error < 1e-12);
+  }
+}
+
+TEST_CASE("Bows, winds and brass sustain a whole ten-second phrase without gaps", "[desktop-tuner][voices]") {
+  constexpr int rate = 24000, frames = 10 * rate;
+  for (auto voice : {Voice::Violin, Voice::Violins, Voice::Viola, Voice::Cello, Voice::DoubleBass,
+                     Voice::Piccolo, Voice::Flute, Voice::Oboe, Voice::Clarinet, Voice::Bassoon,
+                     Voice::Trumpet, Voice::Horn, Voice::Trombone, Voice::Tuba, Voice::Strings,
+                     Voice::Woodwinds, Voice::Brass, Voice::Orchestra}) {
+    CAPTURE(static_cast<int>(voice));
+    const int midi = voice == Voice::Piccolo ? 84 : voice == Voice::DoubleBass ? 40 : 60;
+    const auto w = performanceNote({midi},442,rate,{voice},frames,3);
+    REQUIRE(w.frames == frames);
+    REQUIRE(w.samples.size() == w.frames);
+    CHECK(w.samples.front() == 0);
+    CHECK(w.samples.back() == 0);
+    CHECK(std::all_of(w.samples.begin(), w.samples.end(),
+                      [](double v){ return std::isfinite(v) && std::abs(v) <= .620001; }));
+    for (int j = rate/2; j < frames-rate/4; j += rate/20)
+      REQUIRE(energy(w,j,j+rate/20) > 1e-6);
+    // Check the looped portion for impulses exceeding the recorded attack.
+    double attack = 0, held = 0;
+    for (int i = 1; i < frames; ++i) {
+      auto& peak = i < 2*rate ? attack : held;
+      peak = std::max(peak,std::abs(w.samples[i]-w.samples[i-1]));
+    }
+    CHECK(held < 1.5 * attack);
+  }
+}
+
+TEST_CASE("Short attacks speak promptly and alternate takes are repeatable", "[desktop-tuner][voices]") {
+  constexpr int rate = 48000, frames = 4320;
+  // This clarinet sample has a particularly slow natural onset.
+  for (auto voice : {Voice::Clarinet, Voice::Trumpet, Voice::Violin, Voice::Mandolin}) {
+    CAPTURE(static_cast<int>(voice));
+    const auto original = performanceNote({77},440,rate,{voice},frames,0);
+    REQUIRE(original.frames == frames);
+    CHECK(energy(original,0,frames/2) > 1e-6);
+    for (int take = 1; take <= 8; ++take) {
+      const auto alternate = performanceNote({77},440,rate,{voice},frames,take);
+      REQUIRE(alternate.frames == frames);
+      CHECK(alternate.samples != original.samples);
+      CHECK(alternate.samples == performanceNote({77},440,rate,{voice},frames,take).samples);
+      CHECK(energy(alternate,0,frames/2) > 1e-6);
+    }
+  }
+}
+
+TEST_CASE("Sustained clarinet follows A4 through repeated transitions", "[desktop-tuner][voices]") {
+  constexpr int rate = 48000;
+  for (double a4 : {430.,450.}) {
+    const auto w = performanceNote({69},a4,rate,{Voice::Clarinet},8*rate,2);
+    REQUIRE(w.frames == 8*rate);
+    for (int second = 1; second < 8; ++second) {
+      CAPTURE(a4, second);
+      CHECK(component(w,a4,second*rate) > 2 * component(w,440,second*rate));
+    }
+  }
+}
+
+TEST_CASE("Piano, plucks and struck instruments decay without looping", "[desktop-tuner][voices]") {
+  constexpr int rate = 24000;
+  for (auto voice : {Voice::Piano, Voice::PizzViolin, Voice::PizzCello, Voice::PizzBass,
+                     Voice::Timpani, Voice::Glockenspiel, Voice::Xylophone, Voice::Marimba, Voice::Chimes,
+                     Voice::Harp, Voice::Mandolin, Voice::MandolinA50, Voice::Mandola,
+                     Voice::Steel, Voice::Nylon, Voice::Bass, Voice::Ukulele}) {
+    CAPTURE(static_cast<int>(voice));
+    const auto note = performanceNote({72},440,rate,{voice},rate*10,1);
+    REQUIRE(note.frames > 100);
+    REQUIRE(note.frames < rate*4);
+    CHECK(note.samples.back() == 0);
+    CHECK(note.samples == performanceNote({72},440,rate,{voice},rate*4,1).samples);
+  }
+}
+
+TEST_CASE("Arranged reference notes preserve tuning and reject invalid requests", "[desktop-tuner][voices]") {
+  constexpr int rate = 8000, frames = 10*rate;
+  const Performance sine{Voice::Sine};
+  const auto w = performanceNote({69},442,rate,sine,frames,0);
+  REQUIRE(w.frames == frames);
+  CHECK(w.samples == performanceNote({69},442,rate,sine,frames,8).samples);
+  int cycles = 0;
+  for (int j = 1; j < frames; ++j)
+    if (w.samples[j-1] <= 0 && w.samples[j] > 0) ++cycles;
+  CHECK(cycles == 4420);
+  CHECK(performanceNote({108},440,rate,sine,frames,0).samples.empty());
+  for (int length : {-1,0,1,frames+1})
+    CHECK(performanceNote({60},440,rate,sine,length,0).samples.empty());
+  for (int variation : {-1,9})
+    CHECK(performanceNote({60,64,67},440,rate,{Voice::Strings},frames,variation).samples.empty());
+}
+}  // namespace

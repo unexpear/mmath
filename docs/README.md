@@ -1,6 +1,13 @@
-# Docs Index — Music Mathematical Engine Planning
+# MMathEn documentation
 
-MVP: Phases 0–2 + 2.5 · C++20 · zero-dep core · strict units
+## Using the desktop app
+
+- [Printable quick start](Quick-start.pdf) shows how to enter and repeat a four-note melody, tune a string and loop audio.
+- [Desktop guide](desktop-guide.md) covers composing, playing, tuning, processing WAVs and sharing a mix.
+- [Keyboard shortcuts](desktop-guide.md#keyboard-shortcuts) and [troubleshooting](desktop-guide.md#troubleshooting) are also available in the app with **F1**.
+- [Build and run MMathEn](../README.md#build-from-source) or read the [desktop implementation notes](37-d22-d30-desktop-app.md).
+
+## Design and engineering records
 
 | # | Doc | Contents |
 |---|---|---|

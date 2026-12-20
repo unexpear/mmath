@@ -129,6 +129,37 @@ TEST_CASE("loops seam with a crossfade and play the source exactly",
   CHECK(r.setLoopRegion(0, 300).error() == QuantityError::InvalidArgument);
 }
 
+TEST_CASE("loop catches seeks into the seam and a playhead past a new end",
+          "[d26fade]") {
+  const auto src = sine(1000, 0.03);
+  auto r = unwrap(SpliceReader<float>::create(1, 32));
+  r.setSource(src.data(), src.size());
+  r.setPosition(850);
+  r.setLooping(true);
+  REQUIRE(r.setLoopRegion(100, 800).ok());
+  double y[64];
+  for (const auto target : {850u, 800u, 799u, 770u, 767u}) {
+    if (target != 850) r.jumpTo(target);
+    REQUIRE(r.read(y, 64) == 64);
+    CHECK(r.position() >= 100);
+    CHECK(r.position() < 800);
+    CHECK(y[63] == static_cast<double>(src[r.position() - 1]));
+  }
+}
+
+TEST_CASE("a seek to the final frame never reports a position past EOF", "[d26fade]") {
+  const auto src = sine(1000, 0.03);
+  auto r = unwrap(SpliceReader<float>::create(1, 32));
+  r.setSource(src.data(), src.size());
+  r.jumpTo(999);
+  double y[64];
+  CHECK(r.read(y, 16) == 16);
+  CHECK(r.position() == src.size());
+  CHECK(r.read(y, 64) == 16);
+  CHECK(r.position() == src.size());
+  CHECK(r.read(y, 1) == 0);
+}
+
 TEST_CASE("non-looping source ends; stereo interleave kept", "[d26fade]") {
   std::vector<double> st(200);
   for (std::size_t i = 0; i < 100; ++i) {

@@ -1,0 +1,40 @@
+MMathEn instrument recordings
+
+The following source recordings carry the Creative Commons CC0 1.0
+public domain dedication. MMathEn includes selected, edited notes.
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Grand piano (Kawai), concert harp, marimba and tubular bells
+Versilian Studios, Versilian Community Sample Library
+https://github.com/sgossner/VCSL
+
+Solo violin, string sections, double bass and pizzicato strings
+Flute, piccolo, clarinet, oboe, bassoon, trumpet, horn, trombone and tuba
+Timpani, glockenspiel and xylophone
+Versilian Studios, VSCO 2 Community Edition
+https://github.com/sgossner/VSCO-2-CE
+
+Mandolin (Celtic Oval), Mandolin A-50 (Gibson Oval) and mandola
+John Maddock (TavyMusic), Plucked Strings, 2013
+https://musescore.org/en/node/23225
+The CC0 dedication in PluckedStrings.sf2 covers the recordings.
+
+Steel-string guitar (Martin HD-28)
+Jeff Learman, instrument 026 in the Discord SFZ GM Bank
+https://github.com/sfzinstruments/Discord-SFZ-GM-Bank/blob/7a9c478fe331f94f246d33332f0adedb25bbbe27/Discord%20GM/Melodic/026-Acoustic%20Guitar%20(steel).sfz
+The CC0 designation applies here to this specific instrument.
+
+Spanish classical guitar
+Roberto, FreePats
+https://github.com/freepats/spanish-classical-guitar
+
+Tenor ukulele (Flight Fireball)
+Mateusz Dąbrowski, FreePats
+https://github.com/freepats/ukulele1
+
+Fingered electric bass (Squier Bass VI)
+Karoryfer Pastabass, recorded by spacecoyote, edited and mapped by D. Smolken
+https://github.com/sfzinstruments/karoryfer.pastabass
+
+The source tree lists each recording, revision, checksum and pitch
+adjustment in app/samples/sources.tsv.

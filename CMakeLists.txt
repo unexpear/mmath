@@ -78,6 +78,23 @@ endif()
 # Recorded with every test result (NUMERICS.md).
 configure_file(cmake/numerics.json.in "${CMAKE_BINARY_DIR}/numerics.json" @ONLY)
 
+if(BUILD_TESTING OR MMATHEN_BUILD_APP)
+  # Compile the sample data once and share it between the tests and desktop app.
+  set(_voice_pcm "${CMAKE_CURRENT_SOURCE_DIR}/app/samples/instruments.pcm")
+  set(_voice_cpp "${CMAKE_CURRENT_BINARY_DIR}/instrument_samples.cpp")
+  set(_voice_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedInstruments.cmake")
+  add_custom_command(
+    OUTPUT "${_voice_cpp}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${_voice_pcm}" "-DOUTPUT=${_voice_cpp}"
+            -P "${_voice_script}"
+    DEPENDS "${_voice_pcm}" "${_voice_script}"
+    COMMENT "Embedding instrument samples"
+    VERBATIM)
+  add_library(mmathen_voices STATIC app/instrument_voice.cpp app/arrangement.cpp app/symphony.cpp "${_voice_cpp}")
+  target_link_libraries(mmathen_voices PRIVATE mmathen_core)
+  mmathen_dev_settings(mmathen_voices)
+endif()
+
 if(BUILD_TESTING)
   include(FetchContent)
 
@@ -140,6 +157,7 @@ if(BUILD_TESTING)
     tests/test_spectrum.cpp
     tests/test_svg.cpp
     tests/test_equalizer.cpp
+    tests/test_eq_settings.cpp
     tests/test_filters.cpp
     tests/test_dynamics.cpp
     tests/test_match_eq.cpp
@@ -161,6 +179,11 @@ if(BUILD_TESTING)
     tests/test_chords.cpp
     tests/test_realtime_io.cpp
     tests/test_desktop_tuner.cpp
+    tests/test_desktop_help.cpp
+    tests/test_instrument_voice.cpp
+    tests/test_arrangement.cpp
+    tests/test_string_instruments.cpp
+    tests/test_desktop_export.cpp
     tests/headers/th_result.cpp
     tests/headers/th_scalar.cpp
     tests/headers/th_constants.cpp
@@ -252,7 +275,7 @@ if(BUILD_TESTING)
   )
   # std::thread in the SPSC stress test (D22).
   find_package(Threads REQUIRED)
-  target_link_libraries(mmathen_tests PRIVATE mmathen_core Catch2::Catch2WithMain
+  target_link_libraries(mmathen_tests PRIVATE mmathen_core mmathen_voices Catch2::Catch2WithMain
                         Threads::Threads)
   mmathen_dev_settings(mmathen_tests)
 
@@ -372,7 +395,7 @@ if(MMATHEN_BUILD_APP)
   target_link_libraries(mmathen_imgui PUBLIC SDL3::SDL3-static)
 
   add_executable(mmathen_app WIN32 app/spectrum_app.cpp)
-  target_link_libraries(mmathen_app PRIVATE mmathen_core mmathen_imgui)
+  target_link_libraries(mmathen_app PRIVATE mmathen_core mmathen_voices mmathen_imgui)
   mmathen_dev_settings(mmathen_app)
   if(MMATHEN_BUILD_VALIDATION)
     add_executable(chordino_check tools/real_audio/check_chordino.cpp)

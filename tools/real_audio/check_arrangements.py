@@ -1,0 +1,73 @@
+"""Render the editable orchestral scores and exercise the arranger's limits with dummy SDL devices."""
+
+import argparse
+import filecmp
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import wave
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", required=True, type=Path)
+    exe = parser.parse_args().exe.resolve(strict=True)
+    scores = Path(__file__).resolve().parents[2] / "examples" / "arrangements"
+    env = dict(os.environ, SDL_AUDIO_DRIVER="dummy", SDL_VIDEO_DRIVER="dummy",
+               SDL_RENDER_DRIVER="software", SDL_FRAMEBUFFER_ACCELERATION="0")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+
+        def render(source, name, bpm, tracks, bars):
+            path = work / (name + ".wav")
+            subprocess.run([exe, source, "--capture", "editor.png", "--seconds", "0.3",
+                            "--export", path], check=True, cwd=work, env=env, timeout=180)
+            stats = dict(line.split("=", 1) for line in (work / "editor.png.txt").read_text().splitlines()
+                         if "=" in line)
+            if stats.get("arrangeView") != "1" or stats.get("saved") != "1" or any(
+                    int(stats[k]) != expected for k, expected in (("tracks", tracks), ("bars", bars), ("bpm", bpm))):
+                raise RuntimeError(f"{name} opened with unexpected score settings")
+            with wave.open(str(path), "rb") as audio:
+                if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (48000, 2, 3):
+                    raise RuntimeError(f"{name} is not 48 kHz 24-bit stereo")
+                if audio.getnframes() != round(bars * 240 * 48000 / bpm):
+                    raise RuntimeError(f"{name} has incorrect length")
+                for bar in range(1, bars + 1):
+                    end = round(bar * 240 * 48000 / bpm)
+                    pcm = audio.readframes(end - audio.tell())
+                    # Ignore dither in the least significant byte of each 24-bit channel.
+                    if audio.tell() != end or not all(any(pcm[k::6]) for k in (1, 4)):
+                        raise RuntimeError(f"{name} has a short or silent channel in bar {bar}")
+                print(f"PASS {name}, {tracks} tracks, {bars} bars, {audio.tell()} stereo frames", flush=True)
+            return path
+
+        render(scores / "First-Light.mmusic", "legacy", 104, 4, 4)
+        built_in = render("--symphony", "orchestra", 104, 20, 24)
+        editable = render(scores / "Northwind.mmusic", "Northwind", 104, 20, 24)
+        if not filecmp.cmp(built_in, editable, shallow=False):
+            raise RuntimeError("The editable Northwind score and the built-in orchestra differ")
+        render(scores / "River-Suite.mmusic", "River-Suite", 84, 24, 64)
+
+        # One event on the final eighth of every bar, all on the last track.
+        full = work / "long.mmusic"
+        full.write_text("MMathEn-2 48 64 -1 24 0 0\n" + '"Grand piano" 80 0 0 0\n' * 23 +
+                        '"Pure tone" 80 0 0 64\n' +
+                        "".join(f"{b*8+7} 69 -1 0 80 0\n" for b in range(64)))
+        longest = render(full, "longest", 48, 24, 64)
+        with wave.open(str(longest), "rb") as wav:
+            wav.setpos(wav.getnframes() - 24000)
+            if not any(wav.readframes(24000)[1::6]):
+                raise RuntimeError("The last offbeat on track 24 was cut off")
+
+        damaged = work / "damaged.mmusic"
+        damaged.write_text(full.read_text().replace("511 69", "503 69"))
+        proc = subprocess.run([exe, damaged, "--capture", "bad.png", "--seconds", "0.3",
+                               "--export", editable], cwd=work, env=env, timeout=90)
+        if proc.returncode != 4 or not filecmp.cmp(built_in, editable, shallow=False):
+            raise RuntimeError("A duplicate tick must fail without replacing the previous export")
+        print("PASS malformed score preserves previous export")
+
+
+if __name__ == "__main__":
+    main()

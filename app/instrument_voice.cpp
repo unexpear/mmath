@@ -1,0 +1,339 @@
+#include "instrument_voice.h"
+
+#include <cstdint>
+
+namespace app::music {
+namespace bank {
+extern const std::uint64_t samples[];
+extern const std::uint64_t frames;
+}
+
+namespace {
+constexpr int bankRate = 24000;
+struct Recording { Voice voice; int midi, start, frames; };
+constexpr Recording recordings[] = {
+#include "samples/index.inc"
+};
+
+const Recording* nearest(Voice voice, int midi) {
+  const Recording* best = nullptr;
+  for (const auto& r : recordings) {
+    if (r.voice == voice && (!best || std::abs(r.midi - midi) < std::abs(best->midi - midi)))
+      best = &r;
+  }
+  return best;
+}
+
+double sample(const Recording& r, int frame) {
+  if (frame < 0 || frame >= r.frames) return 0;
+  const int i = r.start + frame;
+  const auto word = bank::samples[i / 4];
+  return static_cast<std::int16_t>(word >> (16 * (3 - i % 4))) / 32768.0;
+}
+
+// When pitching up or playing on a low-rate stream, low-pass before decimation.
+// Tabulate the windowed sinc once so no trig is needed in the sample loop.
+double resample(const Recording& r, double pos, double stride) {
+  const int i = static_cast<int>(pos);
+  if (stride <= 1.0) {
+    const double t = pos - i;
+    const double a = sample(r,i-1), b = sample(r,i), c = sample(r,i+1), d = sample(r,i+2);
+    return b + .5*t*((c-a) + t*((2*a-5*b+4*c-d) + t*(3*(b-c)+d-a)));
+  }
+  constexpr int radius = 10, phases = 512;
+  static const auto kernel = [] {
+    std::array<double, radius*phases+1> table{};
+    table[0] = 1;
+    for (int k = 1; k < radius*phases; ++k) {
+      const double x = std::numbers::pi * k / phases;
+      table[k] = std::sin(x) / x * (.5 + .5*std::cos(x / radius));
+    }
+    return table;
+  }();
+  const double scale = .9 / stride;
+  const int first = std::max(0, static_cast<int>(std::ceil(pos - radius / scale)));
+  const int last = std::min(r.frames-1, static_cast<int>(pos + radius / scale));
+  double sum = 0;
+  for (int j = first; j <= last; ++j) {
+    const int phase = static_cast<int>(std::abs(pos-j) * scale * phases + .5);
+    sum += sample(r,j) * kernel[phase];
+  }
+  return sum * scale;
+}
+
+struct Envelope {
+  double attack, release, swell;  // seconds, seconds, fractional change in level
+};
+
+Envelope envelope(Voice voice) {
+  switch (voice) {
+    case Voice::Violin: case Voice::Violins: case Voice::Viola:
+    case Voice::Cello: case Voice::DoubleBass: return {.018, .155, .055};
+    case Voice::Piccolo: case Voice::Flute: case Voice::Oboe:
+    case Voice::Clarinet: case Voice::Bassoon: return {.009, .075, .042};
+    case Voice::Trumpet: case Voice::Horn:
+    case Voice::Trombone: case Voice::Tuba: return {.006, .105, .036};
+    default: return {0, .16, 0};
+  }
+}
+
+// Some recorded attacks take several hundred milliseconds to speak. Keep
+// enough of the original bow or breath for the requested note length.
+int attackStart(const Recording& r, int lead) {
+  constexpr int block = bankRate / 100;
+  for (int start = 0; start + block <= std::min(r.frames,bankRate / 2); start += block) {
+    double energy = 0;
+    for (int i = start; i < start + block; ++i) {
+      const double v = sample(r,i);
+      energy += v*v;
+    }
+    if (energy > block * .045 * .045) return std::max(0, start - lead);
+  }
+  return 0;
+}
+
+struct Loop {
+  int begin, end, fade;
+  double correlation;
+};
+
+// Look for a similar waveform in the body of the recording, away from
+// both the attack and the release. Search one pitch period at several
+// locations to match vibrato as well as the phase of the partials.
+Loop findLoop(const std::vector<double>& audio, double period, bool alternate) {
+  const int n = static_cast<int>(audio.size());
+  const int fade = std::clamp(static_cast<int>(6*period), n/80, n/26);
+  const int end = alternate ? n*82/100 : n*90/100;
+  const int base = alternate ? n*29/100 : n*43/100;
+  Loop best{base,end,fade,-1};
+  const auto compare = [&](int begin) {
+    double dot = 0, power = 0;
+    // Bound the search cost independently of the output rate.
+    constexpr int taps = 121;
+    for (int k = 0; k < taps; ++k) {
+      const int i = k*fade/taps;
+      const double a = audio[begin+i], b = audio[end+i];
+      dot += a*b;
+      power += a*a + b*b;
+    }
+    const double match = 2*dot / (power + 1e-15);
+    if (match > best.correlation) best = {begin,end,fade,match};
+  };
+  const int step = std::max(1,static_cast<int>(period/64));
+  for (int j = 0; j < 4; ++j)
+    for (int k = 0; k <= period; k += step) compare(base + j*(n/36) + k);
+  const int coarse = best.begin;
+  for (int k = 1; k < step; ++k) { compare(coarse-k); compare(coarse+k); }
+  return best;
+}
+
+double ease(double t) { return t*t*(3-2*t); }
+
+int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, double touch,
+             int start, int length, double gain, bool arranged, int variation) {
+  const double rate = out.rate.value();
+  const double stride = bankRate / rate * (a4 / 440.0) * std::exp2((midi - r.midi) / 12.0);
+  length = std::min(length, static_cast<int>(out.frames)-start);
+  if (length < 3) return 0;
+  const auto shape = envelope(r.voice);
+  const bool sustain = arranged && shape.swell > 0;
+  // Deterministic changes to the attack, level and brightness keep repeated
+  // notes distinct without shifting their pitch or moving their beat.
+  constexpr double takes[] = {0, .55, -.85, .3, -.45, .95, -.2, .7, -.65};
+  const double accent = takes[variation];
+  const double frequency = tuner::frequency(midi,a4);
+  int offset = 0;
+  if (sustain) {
+    const double lead = std::min(.09*rate,.22*length) * (1-.16*accent);
+    offset = attackStart(r,static_cast<int>(lead*stride));
+  }
+  if (variation) offset += static_cast<int>((1+accent)*bankRate*(sustain ? .004 : .0007));
+  const int available = static_cast<int>((r.frames-offset)/stride);
+  const double period = rate/frequency;
+  // A short recording must still fit the overlap and the phase search.
+  if (!sustain || available < 80 || available < 12*period) length = std::min(length,available);
+  if (length < 3) return 0;
+  const int release = std::min(length / 3, static_cast<int>(rate * (arranged ? shape.release : .16)));
+  gain *= 1 + .042*accent;
+  // A lighter touch softens the attack and damps upper partials. Air and bow
+  // noise, hammer attacks and string decay come from the recordings themselves.
+  const double cutoff = std::min(.45 * rate, (1400 + 11500 * touch * touch + frequency)*(1+.13*accent));
+  const double smooth = 1 - std::exp(-2 * std::numbers::pi * cutoff / rate);
+  const double rise = (sustain ? shape.attack : .0003) + .003 * (1-touch);
+  const double attack = 1.0 / std::min(length / 3.0,rate * rise * (1-.24*accent));
+  // Resample just once even for a long note at a large transposition.
+  std::vector<double> body;
+  std::array<Loop,2> loops{};
+  if (length > available) {
+    body.resize(available);
+    for (int j = 0; j < available; ++j) body[j] = resample(r,offset+j*stride,stride);
+    loops = {findLoop(body,period,false), findLoop(body,period,true)};
+  }
+  int position = 0, path = variation % 2;
+  // Let players on the same pitch swell at slightly different rates.
+  const double speed = 1.9 + .08*(static_cast<int>(r.voice)%7) + .07*(midi%7) + .2*accent;
+  double filtered = 0, pressure = 1, delta = 0;
+  for (int j = 0; j < length; ++j) {
+    double v;
+    if (body.empty()) v = resample(r,offset+j*stride,stride);
+    else {
+      const auto& loop = loops[path];
+      v = body[position];
+      if (position >= loop.end) {
+        const int k = position - loop.end;
+        const double t = ease(static_cast<double>(k)/loop.fade);
+        // Correlated waveforms need less gain at the midpoint than noise.
+        const double power = 1 - 2*t*(1-t)*(1-std::max(0.,loop.correlation));
+        v = (v*(1-t) + body[loop.begin+k]*t) / std::sqrt(power);
+        if (k+1 == loop.fade) { position = loop.begin+k; path ^= 1; }
+      }
+      ++position;
+    }
+    if (sustain && j%256 == 0) {
+      const double seconds = (j+256)/rate;
+      const double target = 1 + shape.swell * (.75*std::sin(seconds*speed) + .25*std::sin(seconds*1.37));
+      delta = (target-pressure)/256;
+    }
+    pressure += delta;
+    filtered += smooth * (v - filtered);
+    double env = std::min(1.0, j * attack);
+    if (j >= length - release) env *= ease(static_cast<double>(length - 1 - j) / release);
+    out.samples[start+j] += gain * filtered * env * pressure;
+  }
+  return length;
+}
+
+// Keep the requested pitch in the foreground. Double it at the octave
+// when the second player's register allows, with a small entrance offset.
+struct SectionParts {
+  Voice lead, second;
+  int octave;
+};
+
+SectionParts stringParts(int midi) {
+  if (midi < 43) return {Voice::DoubleBass, Voice::Cello, 1};
+  if (midi < 55) return {Voice::Cello, Voice::DoubleBass, -1};
+  if (midi < 67) return {Voice::Viola, Voice::Violins, 0};
+  return {Voice::Violins, Voice::Viola, -1};
+}
+
+SectionParts woodwindParts(int midi) {
+  if (midi < 50) return {Voice::Bassoon, Voice::Clarinet, 1};
+  if (midi < 60) return {Voice::Clarinet, Voice::Bassoon, -1};
+  if (midi < 72) return {Voice::Oboe, Voice::Clarinet, 0};
+  if (midi < 84) return {Voice::Flute, Voice::Oboe, -1};
+  return {Voice::Piccolo, Voice::Flute, -1};
+}
+
+SectionParts brassParts(int midi) {
+  if (midi < 43) return {Voice::Tuba, Voice::Trombone, 1};
+  if (midi < 55) return {Voice::Trombone, Voice::Tuba, -1};
+  if (midi < 67) return {Voice::Horn, Voice::Trombone, 0};
+  return {Voice::Trumpet, Voice::Horn, -1};
+}
+mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate,
+                       const Performance& p, bool arpeggiate, bool strum, int requested, int variation) {
+  if (notes.empty() || notes.size() > (arpeggiate ? 8u : 6u) || !std::isfinite(a4) || a4 < 430 || a4 > 450 ||
+      sampleRate < 8000 || sampleRate > 384000 || !std::isfinite(p.touch) ||
+      p.touch < 0 || p.touch > 1 || p.stepMs < 150 || p.stepMs > 900 || (arpeggiate && strum) ||
+      requested > 10*sampleRate || variation < 0 || variation > 8) return {};
+  const bool arranged = requested > 0;
+  if (p.voice == Voice::Sine && !arranged)
+    return referenceTones(notes, a4, sampleRate, arpeggiate, p.stepMs);
+
+  if (p.voice == Voice::Orchestra) {
+    for (float level : p.sections)
+      if (!std::isfinite(level) || level < 0 || level > 1) return {};
+  }
+  for (int midi : notes)
+    if (midi < 21 || midi > 108 || tuner::frequency(midi, a4) >= sampleRate / 2.0) return {};
+
+  const auto frames = [=](double seconds) { return static_cast<int>(std::lround(sampleRate * seconds)); };
+  const int interval = arpeggiate ? frames(p.stepMs / 1000.0) : strum ? frames(.024) : 0;
+  const int duration = arranged ? requested :
+      arpeggiate ? frames(.8) + interval * (static_cast<int>(notes.size()) - 1) : 2*sampleRate;
+  const double gain = (.26 + .45 * p.touch) / std::sqrt(arpeggiate ? 1.0 : static_cast<double>(notes.size()));
+  mmathen::WavData out;
+  out.rate = mmathen::SampleRateHz{static_cast<double>(sampleRate)};
+  out.channels = 1;
+  out.bitsPerSample = 32;
+  out.isFloat = true;
+  out.frames = static_cast<std::size_t>(duration);
+  out.samples.resize(out.frames);
+  if (p.voice == Voice::Sine) {
+    const int attack = std::min(duration/3,frames(.015)), release = std::min(duration/3,frames(.2));
+    for (int midi : notes) {
+      const double omega = 2*std::numbers::pi*tuner::frequency(midi,a4);
+      for (int j = 0; j < duration; ++j) {
+        const double envelope = std::min({1., double(j)/attack, double(duration-1-j)/release});
+        out.samples[j] += .3*envelope*std::sin(omega*(double(j)/sampleRate))/notes.size();
+      }
+    }
+    return out;
+  }
+  int start = 0, rendered = 0;
+  for (int midi : notes) {
+    // Let the last note use the full release, even at the fastest spacing.
+    const bool last = start + frames(.8) == duration;
+    const int length = arpeggiate && !last ? interval + frames(.42) : duration - start;
+    const auto part = [&](Voice voice, int pitch, double level, double delay) {
+      if (level == 0) return true;
+      const auto* r = nearest(voice, pitch);
+      if (!r || static_cast<std::uint64_t>(r->start + r->frames) > bank::frames) return false;
+      const int offset = frames(delay);
+      const int count = playNote(out,*r,pitch,a4,p.touch,start+offset,length-offset,gain*level,arranged,variation);
+      if (count) rendered = std::max(rendered,start+offset+count);
+      return true;
+    };
+    const auto section = [&](SectionParts pair, double level, double delay) {
+      return part(pair.lead, midi, level * .82, delay) &&
+             part(pair.second, midi + 12 * pair.octave, level * .48, delay + .009);
+    };
+    bool ready = false;
+    switch (p.voice) {
+      case Voice::Strings: ready = section(stringParts(midi),1,0); break;
+      case Voice::Woodwinds: ready = section(woodwindParts(midi),1,0); break;
+      case Voice::Brass: ready = section(brassParts(midi),1,0); break;
+      case Voice::Orchestra: {
+        const Voice percussion = midi < 54 ? Voice::Timpani :
+                                 midi < 76 ? Voice::Marimba : Voice::Glockenspiel;
+        ready = section(stringParts(midi), p.sections[0] * .78, .003) &&
+                section(woodwindParts(midi), p.sections[1] * .78, .012) &&
+                section(brassParts(midi), p.sections[2] * .78, .006) &&
+                part(percussion, midi, p.sections[3] * .78, 0);
+        break;
+      }
+      default: ready = part(p.voice,midi,1,0); break;
+    }
+    if (!ready) return {};
+    start += interval;
+  }
+  if (arranged) {
+    out.frames = static_cast<std::size_t>(rendered);
+    out.samples.resize(out.frames);
+  }
+  double peak = 0;
+  for (double v : out.samples) peak = std::max(peak, std::abs(v));
+  if (peak == 0) return {};
+  if (peak > .62)
+    for (double& v : out.samples) v *= .62 / peak;
+  // High plucks and large upward transpositions can end well before the
+  // two-second limit. Resume the user's recording after the actual release.
+  while (!arranged && out.frames > 1 && out.samples[out.frames-2] == 0 && out.samples[out.frames-1] == 0)
+    --out.frames;
+  out.samples.resize(out.frames);
+  return out;
+}
+}  // namespace
+
+mmathen::WavData instrumentTones(const std::vector<int>& notes, double a4, int sampleRate,
+                                const Performance& p, bool arpeggiate, bool strum) {
+  return render(notes,a4,sampleRate,p,arpeggiate,strum,0,0);
+}
+
+mmathen::WavData performanceNote(const std::vector<int>& notes, double a4, int rate,
+                                const Performance& p, int frames, int variation) {
+  if (frames < 3) return {};
+  return render(notes,a4,rate,p,false,false,frames,variation);
+}
+}  // namespace app::music

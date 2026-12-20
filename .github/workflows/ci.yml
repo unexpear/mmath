@@ -74,6 +74,26 @@ jobs:
           name: numerics-${{ matrix.os }}-${{ matrix.config }}-${{ matrix.cxx || 'msvc' }}
           path: build/numerics.json
 
+  # Compile the SDL window and run the production CLI in a headless session.
+  # The core-only matrix above deliberately leaves the desktop disabled.
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Linux desktop
+        run: >
+          cmake -S . -B build-desktop -DCMAKE_BUILD_TYPE=Release
+          -DMMATHEN_BUILD_APP=ON -DMMATHEN_BUILD_EXAMPLES=OFF
+          -DBUILD_TESTING=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
+      - name: Build Linux desktop
+        run: cmake --build build-desktop --target mmathen_app --parallel 2
+      - name: Check files, exports, instruments and full-length scores
+        run: |
+          set -euo pipefail
+          for check in desktop_workflow desktop_instruments arrangements; do
+            python3 "tools/real_audio/check_${check}.py" --exe build-desktop/mmathen_app
+          done
+
   # Any sanitizer finding must fail this job. UBSan's default is to print a
   # report and continue with exit code 0, so findings are made fatal twice:
   # -fno-sanitize-recover=all at compile time (CMakeLists.txt) and

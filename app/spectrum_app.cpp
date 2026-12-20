@@ -17,11 +17,15 @@
 //
 // Command line (the capture options exist to verify the running app):
 //   mmathen_app [file.wav]
+//   mmathen_app --tuner | --piano | --guitar | --bass | --ukulele
+//               | --violin | --viola | --cello | --mandolin
+//               | --mandola | --double-bass | --orchestra
+//   mmathen_app --arrange [score.mmusic] [--export mix.wav]
 //   mmathen_app --capture out.png [--seconds S] [--mute] [--mic]
 //               [--tab eq|dyn|fx|set] [--eqmode graphic|parametric|match]
 //               [--preset N] [--comp] [--seek SEC] [--match ref.wav]
 //               [--shift SEMITONES] [--tempo PERCENT] [--method psola|pv]
-//               [--export out.wav] [--flat] [--truepeak] [--normalize]
+//               [--export out.wav] [--export-range FROM TO] [--flat] [--truepeak] [--normalize]
 //               [--linear] [--method psola|pv|pghi|hybrid] [--tab repair]
 //               [file.wav]
 //   mmathen_app --reference-demo reference-suite.tsv
@@ -32,8 +36,12 @@
 #include "reference_demo.h"
 #include "precision_tuner.h"
 #include "tuner_panel.h"
+#include "arrange_panel.h"
 #include "audio_output.h"
 #include "desktop_style.h"
+#include "help_panel.h"
+#include "eq_settings.h"
+#include "export_file.h"
 
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
@@ -43,6 +51,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -87,6 +96,24 @@ using app::kNone;
 constexpr float kEqRangeDb = 12.0f;
 
 // ------------------------------------------------------------- helpers --
+
+std::string withExtension(std::string path, const char* suffix) {
+  const auto ext = std::filesystem::path(path).extension().string();
+  if (SDL_strcasecmp(ext.c_str(), suffix) &&
+      !(std::strcmp(suffix, ".wav") == 0 && !SDL_strcasecmp(ext.c_str(), ".wave")))
+    path += suffix;
+  return path;
+}
+
+bool panelCombo(const char* label, int* current, const auto& choices) {
+  const auto field = app::ui::field(label, app::ui::comboWidth(choices));
+  return ImGui::Combo(field.c_str(), current, choices, IM_ARRAYSIZE(choices));
+}
+
+bool panelSlider(const char* label, float* value, float lo, float hi, const char* format, ImGuiSliderFlags flags = 0) {
+  const auto field = app::ui::field(label, 9.0f * ImGui::GetFontSize());
+  return ImGui::SliderFloat(field.c_str(), value, lo, hi, format, flags);
+}
 
 std::vector<FrequencyBand> octaveBandsFor(double rate) {
   auto b = fractionalOctaveBands(1, FrequencyHz{22.0},
@@ -223,19 +250,11 @@ WavData makeDemo() {
 
 // ------------------------------------------------------------ EQ model --
 
-enum class EqMode : int { Graphic = 0, Parametric = 1, Match = 2 };
-enum class PType : int { Peak, LowShelf, HighShelf, LowCut, HighCut, BandPass, Notch };
+using app::EqMode;
+using app::PBand;
+using app::PType;
 const char* const kPTypeNames[] = {"Peak",     "Low shelf", "High shelf", "Low cut",
                                    "High cut", "Band-pass", "Notch"};
-
-struct PBand {
-  bool on = false;
-  PType type = PType::Peak;
-  float freq = 1000.0f;
-  float gain = 0.0f;
-  float q = 1.0f;
-  int slope = 1;  // 0..3 -> 12/24/36/48 dB/oct (Butterworth order 2/4/6/8)
-};
 
 // Delivery loudness presets (D33). Values are the services' published
 // normalization targets (AES TD1008) and the broadcast standards.
@@ -244,10 +263,10 @@ struct ExportTarget {
   double lufs;
 };
 constexpr ExportTarget kExportTargets[] = {
-    {"Streaming: -14 LUFS (Spotify, YouTube, Tidal, Amazon)", -14.0},
-    {"Apple Music: -16 LUFS", -16.0},
-    {"Broadcast EBU R128: -23 LUFS", -23.0},
-    {"Broadcast ATSC A/85: -24 LKFS", -24.0}};
+    {"Streaming -14 LUFS", -14.0},
+    {"Apple Music -16 LUFS", -16.0},
+    {"EBU R128 -23 LUFS", -23.0},
+    {"ATSC A/85 -24 LKFS", -24.0}};
 
 bool hasGain(PType t) {
   return t == PType::Peak || t == PType::LowShelf || t == PType::HighShelf;
@@ -257,10 +276,19 @@ bool hasSlope(PType t) { return t == PType::LowCut || t == PType::HighCut; }
 // ------------------------------------------------------------ the app --
 
 struct Job {
-  enum Kind { None, Transform, MatchAnalysis, Export, Repair } kind = None;
+  explicit Job(std::uint64_t generation) : sourceGeneration(generation) {}
+  const std::uint64_t sourceGeneration;
+  std::string renderName;
+  enum Kind { None, Transform, MatchAnalysis, Export, Repair, Arrange } kind = None;
   std::thread thread;
   std::atomic<bool> done{false};
+  std::atomic<bool> cancelled{false};
+  std::atomic<float> renderProgress{0.0f};
+  app::ExportFile output;
   // Results (written by the worker before `done`, read after it).
+  WavData mix;
+  bool mixExport = false;
+  int mixBeats = 0, mixStart = 0, mixRate = 0;
   std::vector<float> track;
   std::size_t frames = 0;
   double rate = 0.0;
@@ -281,6 +309,7 @@ struct App {
   app::AudioOutput output;
 
   // Source.
+  std::uint64_t trackGeneration = 0;
   std::string trackName;
   double trackSeconds = 0.0;
   std::vector<float> original;  // before any transform
@@ -294,13 +323,8 @@ struct App {
   int referenceKind = 0; // chords, isolated guitar pitch, speech
 
   // EQ.
-  EqMode eqMode = EqMode::Graphic;
-  bool eqOn = true;
-  bool autoHeadroom = true;
-  float volumeDb = 0.0f;
-  std::array<float, 16> gains{};
-  int graphicSolver = 0;  // 0 ACGE (D38), 1 solved centres (D25), 2 plain (D21)
-  int eqTarget = 0;       // 0 stereo, 1 mid, 2 side (D37)
+  app::EqSettings eq;
+  app::EqComparison comparison;
   // D37 dynamics additions.
   DynamicEqBand deess{};
   bool deessOn = false;
@@ -312,17 +336,19 @@ struct App {
   float denoiseReduction = 15.0f;
   std::optional<NoiseProfile> noiseProfile;
   std::vector<float> undoTrack;
-  std::size_t undoFrames = 0;
+  bool redoAvailable = false;
   bool selecting = false, haveBox = false;
   double boxT0 = 0, boxT1 = 0, boxF0 = 0, boxF1 = 0, dragT = 0, dragF = 0;
   float boxGainDb = -20.0f;
   bool exportLinearPhase = false;
   app::PrecisionTuner streamingTuner;
   app::tuner::Panel tunerPanel;
-  bool tunerView = false;
-  int preset = 0;
-  bool applyPreset = false;
-  std::array<PBand, 8> pbands{};
+  bool tunerView = false, arrangeView = false;
+  app::music::ArrangePanel arrangement;
+  bool confirmClose = false, discardAndQuit = false;
+  int playingBeats = 0, playingFirstTick = 0;
+  int textZoom = 100;
+  app::help::Panel help;
   int dragBand = -1;
   std::string refName;
   Spectrum sourceLtas;
@@ -355,6 +381,7 @@ struct App {
   float tempoPct = 100.0f;
   int method = 0;  // 0 PSOLA, 1 phase vocoder
   std::unique_ptr<Job> job;
+  bool lastJobFailed = false;
 
   // Analysis.
   int bandsPerOctave = 3;
@@ -391,22 +418,61 @@ struct App {
   std::optional<Spectrogram> overview;
   SDL_Texture* overviewTex = nullptr;
   int overviewW = 0;
+  std::vector<float> waveform;
   static constexpr int kOverH = 96;
 
-  std::string status = "Open a WAV file, drop one on the window, or load the demo.";
+  static constexpr const char* startMessage="Open a WAV file, drop one on the window, or load the demo.";
+  std::string status = startMessage;
 
   // Dialog results (dialog callbacks may run on another thread).
-  enum class Pending { None, Open, Reference, ExportSvg, ExportWav, ReferenceSuite };
-  std::mutex pendingMu;
-  std::vector<std::pair<Pending, std::string>> pending;
+  struct ExportRange { std::size_t first, end; };
+  enum class Pending { Open, Reference, ExportSvg, ExportWav, ReferenceSuite, SaveScore, OpenScore, ExportMix };
+  struct Choice {
+    Pending kind;
+    std::uint64_t generation;
+    std::optional<ExportRange> range;
+    std::string path;
+    std::optional<app::music::Arrangement> requestedScore{};
+    bool failed = false;
+  };
+  struct Choices {
+    std::mutex mutex;
+    std::vector<Choice> ready;
+  };
+  struct Dialog {
+    std::weak_ptr<Choices> queue;
+    Choice request;
+  };
+  std::shared_ptr<Choices> choices = std::make_shared<Choices>();
+  struct IncomingScore {
+    app::music::Arrangement score;
+    std::string path;
+  };
+  std::optional<IncomingScore> incoming;
+  std::optional<Choice> overwrite;
+  std::uint64_t scoreGeneration = 0;
+  bool dialogOpen = false;
+  std::string fileNotice;
 
   std::vector<SDL_AudioDeviceID> micIds;
   std::vector<std::string> micNames;
-  int micChoice = 0;
-  int forceTab = -1;
+  SDL_AudioDeviceID micChoice = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+  std::string audioError;
+  bool retryMic = false;
+  std::uint64_t inputFrames = 0;
+  double lastInput = 0.0, inputPeakDb = -120.0;
+  int activePanel = 0;
+  bool selectPanel = true;
 
   double now() const { return static_cast<double>(SDL_GetTicksNS()) * 1e-9; }
   Engine& e() { return *engine; }
+  bool fileReady() const { return engine->mode.load() == kFile && engine->trackFrames != 0; }
+
+  static const char* deviceName(SDL_AudioStream* stream) {
+    if (!stream) return "";
+    const char* name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(stream));
+    return name ? name : "Unknown device";
+  }
 
   // ================================================================ EQ ==
   // Sections for the current EQ mode (also the exact response curve).
@@ -414,11 +480,11 @@ struct App {
     std::vector<BiquadCoeffs> s;
     eqNote.clear();
     const SampleRateHz fs{rate};
-    if (eqMode == EqMode::Graphic) {
+    if (eq.mode == EqMode::Graphic) {
       const auto bands = octaveBandsFor(rate);
       std::vector<double> g(bands.size());
-      for (std::size_t i = 0; i < g.size(); ++i) g[i] = static_cast<double>(gains[i]);
-      if (graphicSolver == 0 && bands.size() >= 2) {
+      for (std::size_t i = 0; i < g.size(); ++i) g[i] = static_cast<double>(eq.gains[i]);
+      if (eq.graphicSolver == 0 && bands.size() >= 2) {
         // D38: Välimäki-Liski accurate cascade GEQ (centres and midpoints).
         auto d = designAcge(bands, g, fs);
         if (d.ok()) {
@@ -426,7 +492,7 @@ struct App {
           return finishCurve(d.value().sections);
         }
       }
-      if (graphicSolver == 1 && !bands.empty()) {
+      if (eq.graphicSolver == 1 && !bands.empty()) {
         auto sol = solveGraphicEqGains(bands, g, fs, 15.0);
         if (sol.ok()) {
           char buf[128];
@@ -441,8 +507,8 @@ struct App {
             EqBand{EqShape::Peaking, bands[i].center, g[i], bandEdgeQ(bands[i])}, fs);
         if (k.ok()) s.push_back(k.value());
       }
-    } else if (eqMode == EqMode::Parametric) {
-      for (const auto& b : pbands) {
+    } else if (eq.mode == EqMode::Parametric) {
+      for (const auto& b : eq.pbands) {
         if (!b.on) continue;
         const double f = std::clamp(static_cast<double>(b.freq), 10.0, 0.45 * rate);
         if (hasSlope(b.type)) {
@@ -500,7 +566,7 @@ struct App {
 
   void redesignMatch() {
     match.reset();
-    if (sourceLtas.power.empty() || refLevels.empty()) return;
+    if (loudnessChannels == 1 || sourceLtas.power.empty() || refLevels.empty()) return;
     const auto bands = thirdBandsFor(rate);
     if (bands.size() != refLevels.size()) return;
     MatchEqOptions o;
@@ -516,26 +582,26 @@ struct App {
   }
 
   // The complete settings snapshot (shared by playback and export).
-  EngineParams makeParams() {
+  EngineParams makeParams(bool forExport = false) {
     EngineParams p;
     const auto s = designSections();
     p.eqCount = static_cast<int>(std::min(s.size(), app::kMaxSections));
     for (std::size_t i = 0; i < static_cast<std::size_t>(p.eqCount); ++i) p.eq[i] = s[i];
-    p.eqOn = eqOn;
+    p.eqOn = eq.on;
     CompressorParams c = comp;
     if (autoMakeup) c.makeupDb = std::clamp(autoMakeupDb(c), -60.0, 60.0);
     p.comp = c;
     p.compOn = compOn;
     p.lim = lim;
     p.limOn = limOn;
-    const double headroom = (autoHeadroom && eqOn) ? eqMaxDb : 0.0;
-    p.volumeDb = static_cast<double>(volumeDb) - headroom;
-    p.eqTarget = eqTarget;
+    const double headroom = (eq.autoHeadroom && eq.on) ? eqMaxDb : 0.0;
+    p.volumeDb = static_cast<double>(eq.volumeDb) - headroom;
+    p.eqTarget = eq.target;
     p.deess = deess;
     p.deessOn = deessOn;
     p.mb = mb;
     p.mbOn = mbOn;
-    if (referenceView || tunerView) {
+    if (!forExport && (referenceView || tunerView)) {
       // Reference playback uses the original signal; retain all user controls
       // so leaving this view restores their settings without changing them.
       p.eqOn = p.compOn = p.limOn = p.deessOn = p.mbOn = false;
@@ -544,27 +610,39 @@ struct App {
     return p;
   }
 
-  // Offline render of the whole track through a private Engine: the SAME
+  // Offline render of the track or a standalone clip through a private Engine: the SAME
   // chain() the audio thread runs, with the on/off crossfades settled at
   // their targets, so the file is what you hear. The limiter's look-ahead
   // is compensated (L trailing zeros in, first L frames dropped), so the
   // export is sample-aligned with the source. 24-bit stereo, with loudness
   // measured on the way out.
-  void startExport(std::string path) {
-    if (busy() || e().trackFrames == 0) return;
-    if (path.size() < 4 || path.substr(path.size() - 4) != ".wav") path += ".wav";
-    job = std::make_unique<Job>();
+  void startExport(std::string path, std::optional<ExportRange> range = std::nullopt) {
+    if (busy() || !fileReady()) return;
+    const auto [first, end] = range.value_or(ExportRange{0, e().trackFrames});
+    if (first >= end || end > e().trackFrames) {
+      status = "Export requires a nonempty selection inside the recording.";
+      lastJobFailed = true;
+      return;
+    }
+    path = withExtension(std::move(path), ".wav");
+    const float* data = e().track.data();
+    std::vector<float> samples(data + 2 * first, data + 2 * end);
+    job = std::make_unique<Job>(trackGeneration);
     job->kind = Job::Export;
     Job* j = job.get();
     NormalizeTarget target;
     target.lufs = kExportTargets[std::clamp(exportTarget, 0, 3)].lufs;
     target.truePeakDb = static_cast<double>(exportCeilingDb);
-    job->thread = std::thread([j, path, srcIn = e().track, frames = e().trackFrames, fs = rate,
-                               p0 = makeParams(), normalize = exportNormalize, target,
+    job->thread = std::thread([j, path, src = std::move(samples), frames = end - first, fs = rate,
+                               p0 = makeParams(true), normalize = exportNormalize, target,
                                linear = exportLinearPhase, mbLo = e().mbLowHz,
-                               mbHi = e().mbHighHz] {
+                               mbHi = e().mbHighHz]() mutable {
+      auto fail = [&](const char* why) {
+        j->message = std::string("Export failed: ") + why;
+        j->done.store(true);
+      };
+      if (!j->output.prepare(path)) return fail("cannot create an output file in this folder");
       EngineParams p = p0;
-      std::vector<float> src = srcIn;
       // D37: linear-phase EQ replaces the EQ stage offline (same magnitude,
       // symmetric FIR), latency-compensated, honouring the mid/side target.
       std::string lpNote;
@@ -572,16 +650,18 @@ struct App {
         const std::vector<BiquadCoeffs> secs(p.eq.begin(), p.eq.begin() + p.eqCount);
         constexpr std::size_t kTaps = 8191, kBlock = 8192;
         auto fir = linearPhaseFromSections(secs, SampleRateHz{fs}, kTaps);
-        if (fir.ok()) {
+        if (!fir.ok()) return fail("linear-phase EQ design");
+        {
           auto filt = [&](std::vector<double>& x) {
             auto c = FftConvolver::create(fir.value(), kBlock);
-            if (!c.ok()) return;
+            if (!c.ok()) return false;
             FftConvolver conv = std::move(c).value();
             const std::size_t delay = kBlock + (kTaps - 1) / 2;
             std::vector<double> buf(x.size() + delay, 0.0);
             std::copy(x.begin(), x.end(), buf.begin());
             conv.process(buf.data(), buf.data(), buf.size());
             std::copy(buf.begin() + static_cast<std::ptrdiff_t>(delay), buf.end(), x.begin());
+            return true;
           };
           std::vector<double> a(frames), b(frames);
           for (std::size_t i = 0; i < frames; ++i) {
@@ -589,11 +669,10 @@ struct App {
             b[i] = static_cast<double>(src[2 * i + 1]);
           }
           if (p.eqTarget == 0) {
-            filt(a);
-            filt(b);
+            if (!filt(a) || !filt(b)) return fail("linear-phase EQ");
           } else {
             midSideEncode(a.data(), b.data(), a.data(), b.data(), frames);
-            filt(p.eqTarget == 1 ? a : b);
+            if (!filt(p.eqTarget == 1 ? a : b)) return fail("linear-phase EQ");
             midSideDecode(a.data(), b.data(), a.data(), b.data(), frames);
           }
           for (std::size_t i = 0; i < frames; ++i) {
@@ -604,10 +683,6 @@ struct App {
           lpNote = "; linear-phase EQ (8191-tap FIR)";
         }
       }
-      auto fail = [&](const char* why) {
-        j->message = std::string("Export failed: ") + why;
-        j->done.store(true);
-      };
       app::Engine off;
       off.truePeakMode = p.lim.truePeak;
       off.mbLowHz = mbLo;
@@ -624,12 +699,22 @@ struct App {
       off.deessMix.setTarget(p.deessOn ? 1.0 : 0.0, 0);
       off.mbMix.setTarget(p.mbOn ? 1.0 : 0.0, 0);
       const std::size_t lat = off.lim->latencyFrames();
-      auto wr = WavWriter::open(path, SampleRateHz{fs}, FrameCount{frames}, 2, 24);
+      auto wr = WavWriter::open(j->output.path(), SampleRateHz{fs}, FrameCount{frames}, 2, 24);
       if (!wr.ok()) return fail("cannot open the file");
       auto writer = std::move(wr).value();
-      std::vector<double> drainBuf(std::size_t{1} << 14), all(2 * frames, 0.0);
+      auto meterR = LoudnessMeter::create(SampleRateHz{fs}, 2);
+      if (!meterR.ok()) return fail("meter");
+      LoudnessMeter meter = std::move(meterR).value();
+      const auto writeBlock = [&](const double* audio, std::size_t count) {
+        meter.push(audio, count);
+        return writer.write(audio, count);
+      };
+      // Only normalization needs a second pass over the full render.
+      std::array<double, 2 * app::kChunk> block{};
+      std::vector<double> all(normalize ? 2 * frames : 0);
       std::size_t skip = lat, written = 0;
       for (std::size_t pos = 0; pos < frames + lat; pos += app::kChunk) {
+        if (j->cancelled.load()) return fail("cancelled");
         const std::size_t n = std::min(app::kChunk, frames + lat - pos);
         for (std::size_t i = 0; i < n; ++i) {
           const std::size_t f = pos + i;
@@ -637,21 +722,21 @@ struct App {
           off.r[i] = f < frames ? static_cast<double>(src[2 * f + 1]) : 0.0;
         }
         off.chain(n, true);
-        while (off.ring->read(drainBuf.data(), drainBuf.size()) > 0) {
-        }
-        for (std::size_t i = 0; i < n && written < frames; ++i) {
-          if (skip > 0) {
-            --skip;
-            continue;
-          }
-          all[2 * written] = off.l[i];
-          all[2 * written + 1] = off.r[i];
-          ++written;
-        }
+        if (off.ring->read(block.data(), 2 * n) != 2 * n) return fail("incomplete output block");
+        const auto offset = std::min(skip, n);
+        skip -= offset;
+        const auto count = n - offset;
+        if (!count) continue;
+        const double* audio = block.data() + 2 * offset;
+        if (normalize) std::copy_n(audio, 2 * count, all.data() + 2 * written);
+        else if (!writeBlock(audio, count)) return fail("write error");
+        written += count;
+        j->renderProgress.store(static_cast<float>(written) / static_cast<float>(frames));
       }
       // D33: optional delivery normalization of the rendered result.
       std::string norm;
       if (normalize) {
+        if (j->cancelled.load()) return fail("cancelled");
         auto rep = normalizeLoudness(all, 2, SampleRateHz{fs}, target);
         if (!rep.ok()) {
           norm = " (normalization skipped: nothing to measure)";
@@ -662,12 +747,11 @@ struct App {
                         rep.value().reachedTarget ? "" : " (TARGET NOT REACHED under the ceiling)");
           norm = nb;
         }
+        for (std::size_t pos = 0; pos < frames; pos += app::kChunk) {
+          if (j->cancelled.load()) return fail("cancelled");
+          if (!writeBlock(all.data() + 2 * pos, std::min(app::kChunk, frames - pos))) return fail("write error");
+        }
       }
-      auto meterR = LoudnessMeter::create(SampleRateHz{fs}, 2);
-      if (!meterR.ok()) return fail("meter");
-      LoudnessMeter meter = std::move(meterR).value();
-      meter.push(all.data(), frames);
-      if (!writer.write(all.data(), frames)) return fail("write error");
       if (!writer.close().ok()) return fail("could not finish the file");
       char buf[520];
       std::snprintf(buf, sizeof buf,
@@ -681,12 +765,16 @@ struct App {
       j->ok = true;
       j->done.store(true);
     });
-    status = "Exporting...";
+    status = range ? "Exporting A-B selection..." : "Exporting recording...";
   }
 
   // ========================================================== analysis ==
   // meterChannels: 2 for files (the stereo output), 1 for the microphone.
   void setSourceRate(double fs, int meterChannels = 2) {
+    framesAnalysed = inputFrames = 0;
+    meterRmsDb = meterPeakDb = inputPeakDb = -120.0;
+    lastClips = e().clips.load();
+    clipLightUntil = 0.0;
     hist.assign(app::precisionHistorySize(fs,tunerPanel.pitchRange()), 0.0);
     tunerPanel.calibration.reset();
     resetTuner();
@@ -697,7 +785,7 @@ struct App {
     rebuildAnalyzer();
     loudnessChannels = meterChannels;
     resetLoudness();
-    if (eqMode == EqMode::Match) redesignMatch();
+    redesignMatch();
     paramsDirty = true;
     while (e().ring->read(stereo.data(), stereo.size()) > 0) {
     }
@@ -768,14 +856,27 @@ struct App {
 
   void returnToFile() {
     stopMic();
-    if (app::restoreFileSource(e(), play, fileRate)) {
-      setSourceRate(fileRate);
+    audioError.clear();
+    const bool restored = app::restoreFileSource(e(), play, fileRate);
+    if (!restored && e().trackFrames)
+      audioError = std::string("Cannot restore file playback: ") + SDL_GetError();
+    setSourceRate(fileRate);
+    if (restored) {
       publish();
       status = "Ready: " + trackName;
-    } else status = e().trackFrames == 0 ? "Open a WAV recording to begin." : std::string("Cannot restore file playback: ") + SDL_GetError();
+    } else {
+      status = "Open a WAV recording to begin.";
+    }
   }
 
   void pumpAudio(double dt) {
+    if (e().playbackFailed.exchange(false))
+      audioError = "Playback stopped. Check your output device and press Play to retry.";
+    if (e().recordingFailed.exchange(false) && mic) {
+      returnToFile();
+      retryMic = true;
+      audioError = "Microphone input failed. Check your device and try again.";
+    }
     double peak = 0.0, sumSq = 0.0;
     std::size_t total = 0;
     for (;;) {
@@ -809,6 +910,13 @@ struct App {
       }
     }
     const double fall = 20.0 * dt;
+    if (mic) {
+      const float raw = e().inputPeak.load(std::memory_order_relaxed);
+      const double peakDb = total && raw > 0.0f ? 20.0 * std::log10(raw) : -120.0;
+      inputPeakDb = std::max(peakDb, inputPeakDb - fall);
+      inputFrames += total;
+      if (total) lastInput = now();
+    }
     const double rmsDb = total > 0 && sumSq > 0.0
                              ? 10.0 * std::log10(sumSq / static_cast<double>(total))
                              : -120.0;
@@ -835,12 +943,14 @@ struct App {
         streamingTuner.reset(); tune = {}; tuneLevelDb = -120;
       }
       samplesSinceTune = 0;
-      if (e().mode.load() == kMic) tunerPanel.calibration.observe(tune.frequencyHz,tune.voiced,tuneLevelDb);
+      if (e().mode.load() == kMic && !e().previewing.load())
+        tunerPanel.calibration.observe(tune.frequencyHz,tune.voiced,tuneLevelDb);
     }
   }
 
   // =========================================================== sources ==
   void stopMic() {
+    retryMic = false;
     if (!mic) return;
     SDL_LockAudioStream(mic);
     e().mode.store(kNone);
@@ -850,6 +960,17 @@ struct App {
   }
 
   void buildOverview() {
+    // Cache stereo peaks once per edit, including short clips and channels
+    // that would cancel in a mono mix. Drawing never scans the full track.
+    waveform.resize(std::min<std::size_t>(e().trackFrames, 1536));
+    std::size_t frame = 0;
+    for (std::size_t i = 0; i < waveform.size(); ++i) {
+      const auto end = (i + 1) * e().trackFrames / waveform.size();
+      float peak = 0.0f;
+      for (; frame < end; ++frame)
+        peak = std::max({peak, std::abs(e().track[2 * frame]), std::abs(e().track[2 * frame + 1])});
+      waveform[i] = std::sqrt(std::min(peak, 1.0f));
+    }
     overview.reset();
     if (overviewTex) {
       SDL_DestroyTexture(overviewTex);
@@ -901,8 +1022,15 @@ struct App {
     return std::max<std::size_t>(1, static_cast<std::size_t>(static_cast<double>(fadeMs) * 1e-3 * fs));
   }
 
-  // Install a stereo float track (UI thread).
-  bool installTrack(std::vector<float> st, std::size_t frames, double fs, const std::string& name) {
+  enum class Change { NewTrack, Repair, History };
+
+  // Swap in the result only after configuration succeeds. For undo/redo,
+  // st aliases undoTrack and the swap itself saves the alternate version.
+  bool installTrack(std::vector<float>&& st, std::size_t frames, double fs, const std::string& name,
+                    Change change = Change::NewTrack) {
+    const bool edit = change != Change::NewTrack;
+    if (edit && (!fileReady() || frames != e().trackFrames || fs != fileRate || st.size() != e().track.size()))
+      return false;
     auto reader = SpliceReader<float>::create(2, fadeFrames(fs), static_cast<FadeCurve>(fadeCurve));
     if (!reader.ok() || frames == 0 || octaveBandsFor(fs).empty()) {
       status = "Cannot use " + name + ": empty, or sample rate too low.";
@@ -911,39 +1039,60 @@ struct App {
     stopMic();
     const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, static_cast<int>(fs)};
     SDL_LockAudioStream(play);
-    e().playing.store(false);
+    const bool resume = e().playing.exchange(false);
+    const auto pos = edit ? e().shownPos.load() : 0;
+    const bool atEnd = edit && e().ended.load();
+    const bool built = e().buildProcessors(fs);
+    if (!built || !SDL_SetAudioStreamFormat(play, &spec, nullptr) || !SDL_ClearAudioStream(play)) {
+      const std::string error = built ? std::string("Cannot configure playback: ") + SDL_GetError()
+                                      : "Cannot build the processors for " + name + ".";
+      e().mode.store(kNone);
+      SDL_UnlockAudioStream(play);
+      returnToFile();
+      audioError = error;
+      return false;
+    }
     e().track.swap(st);
+    e().previewing.store(false);
     e().trackFrames = frames;
     e().reader = std::move(reader).value();
     e().reader->setSource(e().track.data(), frames);
     e().reader->setLooping(loop);
-    const bool built = e().buildProcessors(fs);
+    e().reader->setPosition(static_cast<std::size_t>(pos));
     e().playRamp.setTarget(0.0, 0);
-    SDL_SetAudioStreamFormat(play, &spec, nullptr);
-    SDL_ClearAudioStream(play);
-    e().mode.store(built ? kFile : kNone);
-    SDL_UnlockAudioStream(play);
-    if (!built) {
-      status = "Cannot build the processors for " + name + ".";
-      return false;
+    e().seekTo.store(-1);
+    e().shownPos.store(pos);
+    e().ended.store(atEnd);
+    if (!edit) {
+      markA = markB = -1;
+      e().loopA.store(-1);
+      e().loopB.store(-1);
     }
-    markA = markB = -1;
-    e().loopA.store(-1);
-    e().loopB.store(-1);
     e().loopVersion.fetch_add(1);
+    e().mode.store(kFile);
+    SDL_UnlockAudioStream(play);
+    ++trackGeneration;
+    audioError.clear();
+    if (!edit) {
+      undoTrack = std::vector<float>{};
+      noiseProfile.reset();
+      selecting = haveBox = false;
+      dragBand = -1;
+    } else if (change == Change::Repair) {
+      undoTrack = std::move(st);
+    }
+    redoAvailable = change == Change::History && !redoAvailable;
     trackName = name;
     trackSeconds = static_cast<double>(frames) / fs;
     fileRate = fs;
-    const bool rateChanged = fs != rate;
     sourceLtas = Spectrum{};
     match.reset();
-    if (rateChanged) refLevels.clear();  // the band list depends on the rate
-    if (!refName.empty()) refName += " (choose again for this track)";
+    refLevels.clear();
+    refName.clear();
     setSourceRate(fs);
     buildOverview();
-    e().shownPos.store(0);
-    e().ended.store(false);
-    e().playing.store(true);
+    publish();
+    e().playing.store(!edit || resume);
     return true;
   }
 
@@ -956,11 +1105,11 @@ struct App {
       st[2 * i] = static_cast<float>(a);
       st[2 * i + 1] = static_cast<float>(b);
     }
-    original = st;
+    if (!installTrack(std::move(st), w.frames, w.rate.value(), name)) return;
+    original = e().track;
     originalFrames = w.frames;
     originalRate = w.rate.value();
     originalName = name;
-    if (!installTrack(std::move(st), w.frames, w.rate.value(), name)) return;
     char buf[512];
     std::snprintf(buf, sizeof buf, "%s: %d Hz, %d ch, %d-bit %s, %.2f s%s%s", name.c_str(),
                   static_cast<int>(w.rate.value()), w.channels, w.bitsPerSample,
@@ -975,13 +1124,65 @@ struct App {
     return slash == std::string::npos ? path : path.substr(slash + 1);
   }
 
+  void stopPreview() {
+    if (job && job->kind == Job::Arrange && !job->mixExport) job->cancelled.store(true);
+    SDL_LockAudioStream(play);
+    e().stopTone();
+    SDL_UnlockAudioStream(play);
+    playingBeats = 0;
+  }
+
+  void acceptScore() {
+    if (!incoming) return;
+    stopPreview();
+    arrangement.replace(incoming->score);
+    arrangement.saved = incoming->score;
+    arrangement.message = "Opened " + baseName(incoming->path);
+    ++scoreGeneration;
+    incoming.reset();
+  }
+
+  void openScore(const std::string& path) {
+    if (incoming || overwrite || dialogOpen) {
+      fileNotice = "Finish the current file choice before opening another score.";
+      return;
+    }
+    auto score = app::music::openArrangement(path);
+    arrangeView = true;
+    tunerView = referenceView = false;
+    paramsDirty = true;
+    if (!score) {
+      arrangement.message = "Cannot read this arrangement. Your current score is unchanged.";
+      return;
+    }
+    incoming.emplace(IncomingScore{std::move(*score), path});
+    if (arrangement.score == arrangement.saved) acceptScore();
+  }
+
   void loadPath(const std::string& path) {
+    fileNotice.clear();
+    if (incoming || overwrite || dialogOpen) {
+      fileNotice = "Finish the current file choice before opening another file.";
+      return;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+      fileNotice = std::filesystem::is_directory(path, ec)
+          ? "Choose an individual WAV or .mmusic file. Folders cannot be opened."
+          : "Cannot open " + baseName(path) + ". Check the file name and read permissions.";
+      status = fileNotice;
+      return;
+    }
+    if (!SDL_strcasecmp(std::filesystem::path(path).extension().string().c_str(), ".mmusic"))
+      return openScore(path);
     auto w = readWavFile(path);
     if (!w.ok()) {
       status = baseName(path) + ": " + errorText(w.error());
+      if (arrangeView || tunerView || referenceView) fileNotice = status;
       return;
     }
-    referenceView = false;
+    if (arrangeView) stopPreview();
+    arrangeView = referenceView = false;
     paramsDirty = true;
     loadWav(w.value(), baseName(path));
   }
@@ -997,26 +1198,122 @@ struct App {
     loadWav(w, "Demo: plucked string root, fifth, octave");
   }
 
+  void startMix(std::string path = {}, bool listen = false) {
+    if (busy()) {
+      arrangement.message = "Finish the current job before rendering.";
+      return;
+    }
+    SDL_AudioSpec spec{};
+    if (!SDL_GetAudioStreamFormat(play, &spec, nullptr)) {
+      arrangement.message = SDL_GetError();
+      lastJobFailed = true;
+      return;
+    }
+    arrangement.message.clear();
+    job = std::make_unique<Job>(trackGeneration);
+    auto* j = job.get();
+    j->kind = Job::Arrange;
+    j->mixExport = !path.empty();
+    const auto range = j->mixExport || listen ? app::music::BarRange{0,arrangement.score.bars}
+                                              : arrangement.playbackRange();
+    const auto note = listen ? app::music::Audition{arrangement.track, arrangement.listenTick()}
+                             : app::music::Audition{};
+    j->mixBeats = listen ? 0 : (range.end-range.first)*4;
+    j->mixStart = range.first*8;
+    j->mixRate = spec.freq;
+    if (j->mixExport) path = withExtension(std::move(path), ".wav");
+    const int fs = j->mixExport ? 48000 : std::min(48000,spec.freq);
+    j->thread = std::thread([j, path, fs, range, note, score=arrangement.score] {
+      try {
+        j->mix = app::music::renderArrangement(score, 440, fs, j->cancelled, range,
+                                                &j->renderProgress, note);
+        j->ok = j->mix.frames != 0;
+        if (!j->ok) j->message = "No playable notes. Check the mix, active bars and note range.";
+        else if (j->mixExport && !j->cancelled.load()) {
+          j->ok = app::music::stageArrangement(j->mix, path, j->output, &j->cancelled);
+          j->message = j->ok ? "Exported " + baseName(path) + " at 48 kHz, 24-bit stereo."
+                             : "Could not write the mix. Choose a writable WAV file.";
+        }
+      } catch (const std::bad_alloc&) {
+        j->ok = false;
+        j->message = "Insufficient memory for this mix. Try a shorter passage.";
+      }
+      j->done.store(true);
+    });
+  }
+
+  void finishMix(Job& j) {
+    if (j.cancelled.load()) {
+      j.ok = false;
+      j.message = j.mixExport ? "Export cancelled." : "";
+    } else if (j.ok && j.mixExport) {
+      j.ok = j.output.publish();
+      if (!j.ok) j.message = "Cannot replace the destination file.";
+    } else if (j.ok && arrangeView && j.sourceGeneration == trackGeneration) {
+      playingBeats = j.mixBeats;
+      playingFirstTick = j.mixStart;
+      SDL_LockAudioStream(play);
+      e().swapPreview(j.mix.samples, j.mixRate, true, playingBeats && arrangement.repeat,
+                      static_cast<int>(j.mix.rate.value()));
+      SDL_UnlockAudioStream(play);
+    }
+    arrangement.message = j.message;
+    lastJobFailed = !j.ok;
+  }
+
+  void previewNotes(const std::vector<int>& notes, bool arpeggiate = false, bool strum = false) {
+    auto& error = tunerPanel.music.previewError;
+    error.clear();
+    const auto& performance = tunerPanel.performance;
+    if (performance.voice == app::music::Voice::Orchestra &&
+        std::all_of(performance.sections.begin(), performance.sections.end(), [](float v){ return v == 0; })) {
+      error = "All sections are silent. Raise a level in Section mix or choose Reset mix.";
+      return;
+    }
+    SDL_AudioSpec spec{};
+    if (!SDL_GetAudioStreamFormat(play, &spec, nullptr)) {
+      error = std::string("Cannot read the playback format: ") + SDL_GetError();
+      return;
+    }
+    auto w = app::music::instrumentTones(notes, tunerPanel.a4, spec.freq, tunerPanel.performance, arpeggiate, strum);
+    if (!w.frames) {
+      error = "Cannot play these notes at this sample rate. Choose a lower note.";
+      return;
+    }
+    SDL_LockAudioStream(play);
+    e().swapPreview(w.samples,spec.freq,false,false,spec.freq);
+    SDL_UnlockAudioStream(play);
+  }
+
   void seek(double seconds) {
-    if (e().trackFrames == 0) return;
+    if (!fileReady() || !std::isfinite(seconds)) return;
     resetTuner();
-    const auto f = static_cast<long long>(
+    const auto f = std::llround(
         std::clamp(seconds * rate, 0.0, static_cast<double>(e().trackFrames - 1)));
-    e().seekTo.store(f);  // the audio thread crossfades to it
+    SDL_LockAudioStream(play);
+    e().previewing.store(false);
+    e().seekTo.store(f);
+    e().ended.store(false);
     e().shownPos.store(static_cast<std::uint64_t>(f));
+    SDL_UnlockAudioStream(play);
   }
 
   void setPlaying(bool on) {
-    if (on && e().ended.load()) {
-      seek(0.0);
-      e().ended.store(false);
-    }
+    if (!fileReady()) return;
+    e().previewing.store(false);
+    if (on) audioError.clear();
+    if (on && e().ended.load()) seek(0.0);
     e().playing.store(on);
+  }
+
+  void stopPlayback() {
+    setPlaying(false);
+    seek(0.0);
   }
 
   void rebuildReader() {
     if (e().trackFrames == 0) return;
-    auto r = SpliceReader<float>::create(2, fadeFrames(rate), static_cast<FadeCurve>(fadeCurve));
+    auto r = SpliceReader<float>::create(2, fadeFrames(fileRate), static_cast<FadeCurve>(fadeCurve));
     if (!r.ok()) return;
     SDL_LockAudioStream(play);
     const std::size_t pos = e().reader ? e().reader->position() : 0;
@@ -1029,9 +1326,12 @@ struct App {
     setLoopMarks();
   }
 
+  bool validSelection() const {
+    return markA >= 0 && markB > markA && static_cast<std::uint64_t>(markB) <= engine->trackFrames;
+  }
+
   void setLoopMarks() {
-    const std::size_t minLen = 2 * fadeFrames(rate);
-    if (markA >= 0 && markB > markA && static_cast<std::size_t>(markB - markA) >= minLen) {
+    if (validSelection() && static_cast<std::size_t>(markB - markA) >= 2 * fadeFrames(fileRate)) {
       e().loopA.store(markA);
       e().loopB.store(markB);
     } else {
@@ -1054,45 +1354,76 @@ struct App {
       }
       SDL_free(ids);
     }
-    if (micChoice > static_cast<int>(micIds.size())) micChoice = 0;
+    if (!mic && std::find(micIds.begin(), micIds.end(), micChoice) == micIds.end())
+      micChoice = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
   }
 
-  void startMic() {
+  bool startMic(SDL_AudioDeviceID device = SDL_AUDIO_DEVICE_DEFAULT_RECORDING) {
+    // SDL opens the new stream paused. Keep the current source if opening fails.
+    const SDL_AudioSpec spec{SDL_AUDIO_F32, 1, static_cast<int>(app::kMicRate)};
+    auto* candidate = SDL_OpenAudioDeviceStream(device, &spec, app::micCallback, engine.get());
+    if (!candidate) {
+      retryMic = true;
+      audioError = std::string("Microphone unavailable: ") + SDL_GetError();
+      return false;
+    }
     stopMic();
     SDL_LockAudioStream(play);
     e().playing.store(false);
+    e().previewing.store(false);
     e().mode.store(kNone);
+    SDL_ClearAudioStream(play);
     SDL_UnlockAudioStream(play);
+    mic = candidate;
+    e().recordingFailed.store(false);
+    e().inputPeak.store(0.0f);
     if (!e().buildProcessors(app::kMicRate)) {
-      status = "Cannot build the processors for the microphone.";
-      return;
+      returnToFile();
+      audioError = "Cannot build the processors for the microphone.";
+      return false;
     }
     setSourceRate(app::kMicRate, 1);
     publish();
     e().mode.store(kMic);
-    const SDL_AudioDeviceID dev = micChoice == 0 ? SDL_AUDIO_DEVICE_DEFAULT_RECORDING
-                                                 : micIds[static_cast<std::size_t>(micChoice - 1)];
-    const SDL_AudioSpec spec{SDL_AUDIO_F32, 1, static_cast<int>(app::kMicRate)};
-    mic = SDL_OpenAudioDeviceStream(dev, &spec, app::micCallback, engine.get());
-    if (!mic) {
-      e().mode.store(kNone);
-      status = std::string("Microphone unavailable: ") + SDL_GetError();
-      return;
+    if (!SDL_ResumeAudioStreamDevice(mic)) {
+      const std::string error = SDL_GetError();
+      returnToFile();
+      retryMic = true;
+      audioError = "Cannot start microphone: " + error;
+      return false;
     }
-    SDL_ResumeAudioStreamDevice(mic);
-    status = "Listening: " +
-             (micChoice == 0 ? std::string("default microphone")
-                             : micNames[static_cast<std::size_t>(micChoice - 1)]) +
-             " (analysis only, not played back)";
+    lastInput = now();
+    micChoice = device;
+    audioError.clear();
+    status = "Microphone audio is analyzed only. It is not played back.";
+    return true;
+  }
+
+  void recordingDeviceChanged(const SDL_AudioDeviceEvent& event) {
+    if (event.type == SDL_EVENT_AUDIO_DEVICE_REMOVED && mic &&
+        (event.which == micChoice || event.which == SDL_GetAudioStreamDevice(mic))) {
+      returnToFile();
+      micChoice = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+      retryMic = true;
+      audioError = "Microphone disconnected. Choose Microphone to retry.";
+    }
+    refreshMics();
+    tunerPanel.calibration.reset();
+    resetTuner();
   }
 
   // ============================================================== jobs ==
   bool busy() const { return job != nullptr; }
 
   void startTransform() {
-    if (busy() || original.empty()) return;
-    job = std::make_unique<Job>();
+    if (busy() || !fileReady() || original.empty()) return;
+    job = std::make_unique<Job>(trackGeneration);
     job->kind = Job::Transform;
+    char suffix[80];
+    std::snprintf(suffix, sizeof suffix, " [%+.1f st, %.0f%%, %s]",
+                  static_cast<double>(shiftSemis), static_cast<double>(tempoPct),
+                  method == 0 ? "PSOLA" : method == 1 ? "vocoder" : method == 2 ? "PGHI" : "hybrid");
+    job->renderName = originalName + suffix;
     const double p = std::pow(2.0, static_cast<double>(shiftSemis) / 12.0);
     const double t = 100.0 / static_cast<double>(tempoPct);
     const bool usePsola = method == 0;
@@ -1133,14 +1464,19 @@ struct App {
       std::vector<double> b;
       if (stereo && !usePsola) {
         auto rb = run(rr);
-        if (rb.ok()) b = std::move(rb).value();
+        if (!rb.ok() || rb.value().size() != a.value().size()) {
+          j->message = "Transform failed on the right channel.";
+          j->done.store(true);
+          return;
+        }
+        b = std::move(rb).value();
       }
       const auto& ya = a.value();
       j->frames = ya.size();
       j->track.resize(2 * ya.size());
       for (std::size_t i = 0; i < ya.size(); ++i) {
         j->track[2 * i] = static_cast<float>(ya[i]);
-        j->track[2 * i + 1] = static_cast<float>(b.size() == ya.size() ? b[i] : ya[i]);
+        j->track[2 * i + 1] = static_cast<float>(b.empty() ? ya[i] : b[i]);
       }
       j->rate = fs;
       j->ok = true;
@@ -1150,11 +1486,11 @@ struct App {
   }
 
   void startMatchAnalysis(const std::string& refPath) {
-    if (busy() || e().trackFrames == 0) {
+    if (busy() || !fileReady()) {
       status = "Load a track first, then pick a reference.";
       return;
     }
-    job = std::make_unique<Job>();
+    job = std::make_unique<Job>(trackGeneration);
     job->kind = Job::MatchAnalysis;
     Job* j = job.get();
     job->message = baseName(refPath);
@@ -1183,41 +1519,61 @@ struct App {
   }
 
   void pollJob() {
+    // Release completed long mixes even when the user never starts another
+    // preview. Only the UI installs buffers. The callback can still be
+    // finishing its last read when another UI action stops playback.
+    if (!e().previewing.load() && e().tone.capacity()>1024*1024) {
+      std::vector<double> finished;
+      SDL_LockAudioStream(play);
+      e().tone.swap(finished);
+      e().tonePos=e().toneLimit=e().stopFrames=e().introFrames=0;
+      SDL_UnlockAudioStream(play);
+    }
     if (!job || !job->done.load()) return;
     job->thread.join();
     Job& j = *job;
-    if (j.kind == Job::Transform) {
-      if (j.ok) {
-        char name[200];
-        std::snprintf(name, sizeof name, "%s [%+.1f st, %.0f%%, %s]", originalName.c_str(),
-                      static_cast<double>(shiftSemis), static_cast<double>(tempoPct),
-                      (method == 0 ? "PSOLA" : method == 1 ? "vocoder" : method == 2 ? "PGHI" : "hybrid"));
-        if (installTrack(std::move(j.track), j.frames, j.rate, name)) status = std::string("Rendered: ") + name;
-      } else {
-        status = j.message;
+    if (j.kind == Job::Arrange) {
+      finishMix(j);
+      job.reset();
+      return;
+    }
+    // Publish only from the UI thread. Closing the window or cancelling
+    // before this point discards the staged output and preserves the old file.
+    if (j.kind == Job::Export) {
+      if (j.cancelled.load()) {
+        j.ok = false;
+        j.message = "Export cancelled.";
+      } else if (j.ok && !j.output.publish()) {
+        j.ok = false;
+        j.message = "Export failed. Cannot replace the destination file.";
       }
-    } else if (j.kind == Job::Repair) {
-      if (j.ok) {
-        const std::string keep = trackName;
-        if (installTrack(std::move(j.track), j.frames, j.rate, keep)) status = "Repair: " + j.message;
-      } else {
-        status = j.message;
-      }
-    } else if (j.kind == Job::Export) {
+    }
+    lastJobFailed = !j.ok;
+    // A drop or a new reference recording can replace the source mid-job.
+    if (j.sourceGeneration != trackGeneration) {
+      if (j.kind != Job::Export) lastJobFailed = true;
+      if (j.kind == Job::Export) lastExport = j.message;
+      job.reset();
+      return;
+    }
+    if (!j.ok || j.kind == Job::Export) {
       status = j.message;
-      lastExport = j.message;
+      if (j.kind == Job::Export) lastExport = j.message;
+    } else if (j.kind == Job::Transform) {
+      lastJobFailed = !installTrack(std::move(j.track), j.frames, j.rate, j.renderName);
+      if (!lastJobFailed) status = "Rendered: " + j.renderName;
+    } else if (j.kind == Job::Repair) {
+      lastJobFailed = !installTrack(std::move(j.track), j.frames, j.rate, trackName, Change::Repair);
+      if (!lastJobFailed) status = "Repair: " + j.message;
     } else if (j.kind == Job::MatchAnalysis) {
-      if (j.ok) {
-        sourceLtas = std::move(j.sourceLtas);
-        refLevels = std::move(j.referenceLevels);
-        refName = j.message;
-        eqMode = EqMode::Match;
-        redesignMatch();
-        paramsDirty = true;
-        status = match ? "Match EQ designed from " + refName : "Match EQ design failed.";
-      } else {
-        status = j.message;
-      }
+      sourceLtas = std::move(j.sourceLtas);
+      refLevels = std::move(j.referenceLevels);
+      refName = j.message;
+      eq.mode = EqMode::Match;
+      redesignMatch();
+      paramsDirty = true;
+      lastJobFailed = !match;
+      status = match ? "Match EQ designed from " + refName : "Match EQ design failed.";
     }
     job.reset();
   }
@@ -1236,19 +1592,25 @@ struct App {
 
   void drawDbGrid(ImDrawList* d, ImVec2 p0, ImVec2 p1, double lo, double hi, double step) {
     const float h = p1.y - p0.y;
+    float labelBottom = p1.y;
     for (double db = std::ceil(lo / step) * step; db <= hi + 1e-9; db += step) {
       const float y = yOfDb(db, p0.y, h, lo, hi);
       d->AddLine(ImVec2(p0.x, y), ImVec2(p1.x, y), IM_COL32(255, 255, 255, 28));
-      if (db >= hi - 1e-9) continue;
+      if (y > labelBottom || y - ImGui::GetFontSize() < p0.y) continue;
       char buf[16];
       std::snprintf(buf, sizeof buf, "%.0f", db);
       d->AddText(ImVec2(p0.x + 3.0f, y - ImGui::GetFontSize()), IM_COL32(200, 200, 210, 140), buf);
+      labelBottom = y - ImGui::GetTextLineHeight() - 2.0f;
     }
   }
 
-  static void tooltipAtMouse(const std::string& text) {
-    ImGui::BeginTooltip();
-    ImGui::TextUnformatted(text.c_str());
+  static void tooltipAtMouse(const char* text, auto... args) {
+    if (!ImGui::BeginTooltip()) return;
+    const float width = std::min(40.0f * ImGui::GetFontSize(), ImGui::GetIO().DisplaySize.x * 0.8f);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    if constexpr (sizeof...(args) == 0) ImGui::TextUnformatted(text);
+    else ImGui::Text(text, args...);
+    ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
   }
 
@@ -1274,8 +1636,8 @@ struct App {
     }
     const float xp = xOfFrame(static_cast<double>(e().shownPos.load()));
     d->AddLine(ImVec2(xp, p0.y), ImVec2(xp, p1.y), IM_COL32(255, 255, 255, 230), 2.0f);
-    d->AddText(ImVec2(p0.x + 4.0f, p0.y + 2.0f), IM_COL32(255, 255, 255, 170),
-               "whole track (click: seek; shift+drag: select a region to repair)");
+    d->AddText(nullptr, 0.0f, ImVec2(p0.x + 4.0f, p0.y + 2.0f), IM_COL32(255, 255, 255, 200),
+               "Click to seek. Shift+drag to select a region for repair.", nullptr, size.x - 8.0f);
     const double lo = 30.0, hi = std::min(20000.0, 0.5 * rate);
     auto tOf = [&](float x) {
       return std::clamp(trackSeconds * static_cast<double>((x - p0.x) / size.x), 0.0, trackSeconds);
@@ -1318,9 +1680,13 @@ struct App {
 
   // ============================================================= repair ==
   void learnNoiseFromSelection() {
-    if (e().trackFrames == 0) return;
+    if (!fileReady()) return;
     std::size_t a = 0, b = std::min<std::size_t>(e().trackFrames, static_cast<std::size_t>(rate));
-    if (markA >= 0 && markB > markA) {
+    if (markA >= 0 || markB >= 0) {
+      if (!validSelection()) {
+        status = "Set A before B or clear both to use the first second.";
+        return;
+      }
       a = static_cast<std::size_t>(markA);
       b = static_cast<std::size_t>(markB);
     }
@@ -1332,17 +1698,22 @@ struct App {
       noiseProfile = std::move(p).value();
       char buf[128];
       std::snprintf(buf, sizeof buf, "Noise profile learned from %.2f s (%s).",
-                    static_cast<double>(b - a) / rate, markA >= 0 && markB > markA ? "A-B" : "first second");
+                    static_cast<double>(b - a) / rate, validSelection() ? "A-B" : "first second");
       status = buf;
     } else {
       status = "Noise profile: select at least 2048 samples of noise (A-B).";
     }
   }
 
-  // Offline repair of the current track on the worker (kind Transform
-  // installs the result; the previous track is kept for Undo).
+  void toggleRepairHistory() {
+    if (busy() || !fileReady() || undoTrack.empty()) return;
+    if (installTrack(std::move(undoTrack), e().trackFrames, fileRate, trackName, Change::History))
+      status = redoAvailable ? "Repair undone." : "Repair redone.";
+  }
+
+  // The worker owns a snapshot. Only a successful repair changes history.
   void startRepair(bool denoiseJob) {
-    if (busy() || e().trackFrames == 0) return;
+    if (busy() || !fileReady()) return;
     if (denoiseJob && !noiseProfile) {
       status = "Learn a noise profile first.";
       return;
@@ -1351,9 +1722,7 @@ struct App {
       status = "Shift+drag on the whole-track view to select a region first.";
       return;
     }
-    undoTrack = e().track;
-    undoFrames = e().trackFrames;
-    job = std::make_unique<Job>();
+    job = std::make_unique<Job>(trackGeneration);
     job->kind = Job::Repair;
     Job* j = job.get();
     const auto prof = noiseProfile ? *noiseProfile : NoiseProfile{};
@@ -1392,37 +1761,37 @@ struct App {
   }
 
   void panelRepair() {
-    ImGui::SeparatorText("Noise reduction (D34)");
+    ImGui::SeparatorText("Noise reduction");
     ImGui::TextWrapped("1. Set A-B around a stretch of noise only (or use the first second). "
                        "2. Learn. 3. Apply to the track.");
-    ImGui::BeginDisabled(busy() || e().trackFrames == 0);
+    ImGui::BeginDisabled(busy() || !fileReady());
     if (ImGui::Button("Learn noise profile")) learnNoiseFromSelection();
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", noiseProfile ? "profile ready" : "no profile");
-    static const char* methods[] = {"Spectral subtraction (Boll/Berouti)", "MMSE-STSA (Ephraim-Malah)",
-                                    "MMSE-LSA (Ephraim-Malah)"};
-    ImGui::Combo("Method", &denoiseMethod, methods, 3);
-    ImGui::SliderFloat("Reduction", &denoiseReduction, 3.0f, 40.0f, "%.0f dB max");
+    const char* profileState = noiseProfile ? "profile ready" : "no profile";
+    app::ui::sameLineIfFits(ImGui::CalcTextSize(profileState).x);
+    ImGui::TextDisabled("%s", profileState);
+    static const char* methods[] = {"Spectral subtraction", "MMSE-STSA", "MMSE-LSA"};
+    panelCombo("Method", &denoiseMethod, methods);
+    if (ImGui::IsItemHovered()) tooltipAtMouse("%s", denoiseMethod == 0 ? "Boll/Berouti" : "Ephraim-Malah");
+    panelSlider("Reduction", &denoiseReduction, 3.0f, 40.0f, "%.0f dB max");
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("The gain floor: no bin is pulled down more than this.\n"
+      tooltipAtMouse("The gain floor: no bin is pulled down more than this.\n"
                         "Lower values keep more natural texture (less 'musical noise').");
     if (ImGui::Button("Apply noise reduction")) startRepair(true);
     ImGui::SeparatorText("Spectral repair");
     ImGui::TextWrapped("Shift+drag on the whole-track spectrogram to select a time x frequency "
                        "box, then attenuate it (e.g. a cough, a squeak, a hum burst).");
-    if (haveBox)
+    if (haveBox) {
+      ImGui::PushTextWrapPos();
       ImGui::TextDisabled("box: %.2f-%.2f s, %.0f-%.0f Hz", boxT0, boxT1, boxF0, boxF1);
-    ImGui::SliderFloat("Gain in box", &boxGainDb, -60.0f, 0.0f, "%.0f dB");
+      ImGui::PopTextWrapPos();
+    }
+    panelSlider("Gain in box", &boxGainDb, -60.0f, 0.0f, "%.0f dB");
     if (ImGui::Button("Apply to box")) startRepair(false);
-    ImGui::SameLine();
+    app::ui::sameLineIfFits(app::ui::buttonWidth("Clear box"));
     if (ImGui::Button("Clear box")) haveBox = false;
     ImGui::Separator();
     ImGui::BeginDisabled(undoTrack.empty());
-    if (ImGui::Button("Undo last repair")) {
-      auto u = std::move(undoTrack);
-      undoTrack.clear();
-      if (installTrack(std::move(u), undoFrames, rate, trackName)) status = "Repair undone.";
-    }
+    if (ImGui::Button(redoAvailable ? "Redo repair" : "Undo last repair")) toggleRepairHistory();
     ImGui::EndDisabled();
     ImGui::EndDisabled();
   }
@@ -1441,11 +1810,14 @@ struct App {
     const auto& peaks = analyzer->peaks();
     const auto& raw = analyzer->raw();
     const std::size_t n = disp.size();
-    const float slot = (p1.x - p0.x - 36.0f) / static_cast<float>(n);
+    const float axis = ImGui::CalcTextSize("-140").x + 8.0f;
+    if (n == 0 || size.x <= axis) return;
+    const float slot = (size.x - axis) / static_cast<float>(n);
+    float nextLabel = p0.x;
     const float gap = std::max(1.0f, slot * 0.18f);
     const float h = p1.y - p0.y;
     for (std::size_t i = 0; i < n; ++i) {
-      const float x0 = p0.x + 36.0f + slot * static_cast<float>(i) + gap * 0.5f;
+      const float x0 = p0.x + axis + slot * static_cast<float>(i) + gap * 0.5f;
       const float x1 = x0 + slot - gap;
       if (raw[i].bins == 0) {
         d->AddRect(ImVec2(x0, p0.y + 2.0f), ImVec2(x1, p1.y), IM_COL32(120, 120, 140, 60));
@@ -1462,13 +1834,16 @@ struct App {
       if (static_cast<int>(i) % (bandsPerOctave == 3 ? 3 : 1) == 0) {
         const std::string lab = bandLabel(raw[i].band.center.value());
         const float tw = ImGui::CalcTextSize(lab.c_str()).x;
-        d->AddText(ImVec2(0.5f * (x0 + x1) - 0.5f * tw, p1.y + 2.0f), IM_COL32(200, 200, 210, 200),
-                   lab.c_str());
+        const float left = std::min(0.5f * (x0 + x1 - tw), p1.x - tw);
+        if (left >= nextLabel) {
+          d->AddText(ImVec2(left, p1.y + 2.0f), IM_COL32(200, 200, 210, 200), lab.c_str());
+          nextLabel = left + tw + ImGui::GetStyle().ItemInnerSpacing.x;
+        }
       }
     }
     if (ImGui::IsItemHovered()) {
       const ImVec2 m = ImGui::GetMousePos();
-      const int i = static_cast<int>((m.x - p0.x - 36.0f) / slot);
+      const int i = static_cast<int>(std::floor((m.x - p0.x - axis) / slot));
       if (i >= 0 && i < static_cast<int>(n)) {
         const auto k = static_cast<std::size_t>(i);
         char buf[128];
@@ -1481,23 +1856,32 @@ struct App {
 
   void drawSpectrum(ImVec2 size, double dt) {
     ImDrawList* d = ImGui::GetWindowDrawList();
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("spectrum", size);
-    const bool hovered = ImGui::IsItemHovered();
+    // Keep the trace and draggable EQ curve clear of both axes, as in the bar chart.
+    const ImVec2 p0(origin.x + ImGui::CalcTextSize("-140").x + 8.0f, origin.y);
+    const ImVec2 p1(origin.x + size.x, origin.y + size.y - ImGui::GetFontSize() - 4.0f);
+    const float w = p1.x - p0.x, h = p1.y - p0.y;
+    if (w <= 0.0f || h <= 0.0f) return;
+    const bool hovered = ImGui::IsItemHovered() && ImGui::IsMouseHoveringRect(p0, p1);
     const bool active = ImGui::IsItemActive();
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    d->AddRectFilled(p0, p1, IM_COL32(14, 12, 30, 255));
+    d->AddRectFilled(origin, ImGui::GetItemRectMax(), IM_COL32(14, 12, 30, 255));
     const double lo = dbFloor, hi = 0.0;
     const double fLo = 20.0, fHi = std::min(20000.0, 0.5 * rate);
-    const float w = size.x, h = size.y;
-    drawDbGrid(d, p0, p1, lo, hi, 20.0);
+    drawDbGrid(d, origin, p1, lo, hi, 20.0);
+    float nextLabel = p0.x;
     for (double f : {50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0}) {
       if (f > fHi) break;
       const float x = xOfFreq(f, p0.x, w, fLo, fHi);
       d->AddLine(ImVec2(x, p0.y), ImVec2(x, p1.y), IM_COL32(255, 255, 255, 22));
-      d->AddText(ImVec2(x + 2.0f, p1.y - ImGui::GetFontSize() - 1.0f), IM_COL32(200, 200, 210, 140),
-                 bandLabel(f).c_str());
+      const std::string label = bandLabel(f);
+      const float textW = ImGui::CalcTextSize(label.c_str()).x;
+      const float left = std::min(x + 2.0f, p1.x - textW);
+      if (left >= nextLabel) {
+        d->AddText(ImVec2(left, p1.y + 2.0f), IM_COL32(200, 200, 210, 200), label.c_str());
+        nextLabel = left + textW + ImGui::GetStyle().ItemInnerSpacing.x;
+      }
     }
     const int cols = std::max(2, static_cast<int>(w));
     if (lineDb.size() != static_cast<std::size_t>(cols)) lineDb.assign(static_cast<std::size_t>(cols), -300.0f);
@@ -1527,7 +1911,7 @@ struct App {
     }
     // EQ response on a +/-18 dB right-hand scale.
     constexpr double kEqScale = 18.0;
-    if (eqOn && !curveHz.empty()) {
+    if (eq.on && !curveHz.empty()) {
       const float y0 = yOfDb(0.0, p0.y, h, -kEqScale, kEqScale);
       d->AddLine(ImVec2(p0.x, y0), ImVec2(p1.x, y0), IM_COL32(120, 200, 255, 60));
       std::vector<ImVec2> eqPts;
@@ -1537,15 +1921,17 @@ struct App {
                              yOfDb(curveDb[k], p0.y, h, -kEqScale, kEqScale));
       d->AddPolyline(eqPts.data(), static_cast<int>(eqPts.size()), IM_COL32(120, 200, 255, 220),
                      ImDrawFlags_None, 2.0f);
-      d->AddText(ImVec2(p1.x - 130.0f, p0.y + 2.0f), IM_COL32(120, 200, 255, 200), "EQ (+/-18 dB)");
+      const char* caption = "EQ (+/-18 dB)";
+      d->AddText(ImVec2(p1.x - ImGui::CalcTextSize(caption).x - 4.0f, p0.y + 2.0f),
+                 IM_COL32(120, 200, 255, 200), caption);
     }
     // Parametric nodes: drag = frequency/gain, wheel = Q.
     const ImVec2 m = ImGui::GetMousePos();
-    if (eqMode == EqMode::Parametric && eqOn) {
+    if (eq.mode == EqMode::Parametric && eq.on) {
       int nearest = -1;
       float nearestD = 14.0f;
-      for (std::size_t i = 0; i < pbands.size(); ++i) {
-        const auto& b = pbands[i];
+      for (std::size_t i = 0; i < eq.pbands.size(); ++i) {
+        const auto& b = eq.pbands[i];
         if (!b.on) continue;
         const float x = xOfFreq(std::clamp(static_cast<double>(b.freq), fLo, fHi), p0.x, w, fLo, fHi);
         const float y =
@@ -1554,7 +1940,10 @@ struct App {
         d->AddCircleFilled(ImVec2(x, y), sel ? 7.0f : 5.5f, IM_COL32(120, 200, 255, sel ? 255 : 200));
         char num[8];
         std::snprintf(num, sizeof num, "%d", static_cast<int>(i + 1));
-        d->AddText(ImVec2(x + 7.0f, y - 16.0f), IM_COL32(220, 235, 255, 230), num);
+        const float textW = ImGui::CalcTextSize(num).x;
+        const float labelX = x + 7.0f + textW <= p1.x ? x + 7.0f : x - 7.0f - textW;
+        const float labelY = std::max(p0.y, y - ImGui::GetTextLineHeight() - 3.0f);
+        d->AddText(ImVec2(labelX, labelY), IM_COL32(220, 235, 255, 230), num);
         const float dd = std::hypot(m.x - x, m.y - y);
         if (dd < nearestD) {
           nearestD = dd;
@@ -1564,7 +1953,7 @@ struct App {
       if (clicked) dragBand = nearest;
       if (!active && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !hovered) dragBand = -1;
       if (active && dragBand >= 0) {
-        auto& b = pbands[static_cast<std::size_t>(dragBand)];
+        auto& b = eq.pbands[static_cast<std::size_t>(dragBand)];
         b.freq = static_cast<float>(std::clamp(freqOfX(m.x, p0.x, w, fLo, fHi), 10.0, 0.45 * rate));
         if (hasGain(b.type)) {
           const double t = 1.0 - static_cast<double>((m.y - p0.y) / h);
@@ -1574,7 +1963,7 @@ struct App {
       }
       const int wheelBand = dragBand >= 0 ? dragBand : nearest;
       if (hovered && wheelBand >= 0 && ImGui::GetIO().MouseWheel != 0.0f) {
-        auto& b = pbands[static_cast<std::size_t>(wheelBand)];
+        auto& b = eq.pbands[static_cast<std::size_t>(wheelBand)];
         b.q = std::clamp(b.q * std::pow(1.15f, ImGui::GetIO().MouseWheel), 0.1f, 30.0f);
         paramsDirty = true;
       }
@@ -1594,7 +1983,7 @@ struct App {
         std::snprintf(lv, sizeof lv, "%.1f dBFS", lvl);
       char buf[160];
       std::snprintf(buf, sizeof buf, "%s  (%s)  %s%s", hzText(f).c_str(), noteText(f).c_str(), lv,
-                    eqMode == EqMode::Parametric ? "\ndrag a node: freq/gain, wheel: Q" : "");
+                    eq.mode == EqMode::Parametric ? "\ndrag a node: freq/gain, wheel: Q" : "");
       tooltipAtMouse(buf);
     }
   }
@@ -1615,7 +2004,8 @@ struct App {
       if (f > hi) break;
       const float y = p1.y - (p1.y - p0.y) * static_cast<float>(std::log(f / lo) / std::log(hi / lo));
       d->AddLine(ImVec2(p0.x, y), ImVec2(p0.x + 8.0f, y), IM_COL32(255, 255, 255, 160));
-      d->AddText(ImVec2(p0.x + 10.0f, y - 0.5f * ImGui::GetFontSize()), IM_COL32(255, 255, 255, 170),
+      const float top = std::clamp(y - 0.5f * ImGui::GetFontSize(), p0.y, p1.y - ImGui::GetFontSize());
+      d->AddText(ImVec2(p0.x + 10.0f, top), IM_COL32(255, 255, 255, 170),
                  bandLabel(f).c_str());
     }
     char buf[64];
@@ -1667,21 +2057,28 @@ struct App {
     if (!loudness) return;
     const auto& m = *loudness;
     const double tp = m.truePeakDbtp();
-    ImGui::TextDisabled("Loudness (BS.1770%s):", loudnessChannels == 1 ? ", mono" : "");
-    ImGui::SameLine();
-    ImGui::Text("M %s   S %s   I %s   LRA %4.1f LU", fmt(m.momentaryLufs(), "LUFS").c_str(),
-                fmt(m.shortTermLufs(), "LUFS").c_str(), fmt(m.integratedLufs(), "LUFS").c_str(),
-                m.loudnessRangeLu());
-    ImGui::SameLine();
+    // Wrap between readings, keeping each value beside its label and unit.
+    ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, ImGui::GetStyle().ItemInnerSpacing.y);
+    app::ui::caption(loudnessChannels == 1 ? "Loudness (BS.1770, mono)" : "Loudness (BS.1770)");
+    auto reading = [](const std::string& text) {
+      app::ui::sameLineIfFits(ImGui::CalcTextSize(text.c_str()).x);
+      ImGui::TextUnformatted(text.c_str());
+    };
+    reading("M " + fmt(m.momentaryLufs(), "LUFS"));
+    reading("S " + fmt(m.shortTermLufs(), "LUFS"));
+    reading("I " + fmt(m.integratedLufs(), "LUFS"));
+    reading("LRA " + fmt(m.loudnessRangeLu(), "LU"));
     const bool over = tp > lim.ceilingDb + 0.05 && tp > kLoudnessFloor + 1.0;
-    ImGui::TextColored(over ? ImVec4(1.0f, 0.45f, 0.35f, 1.0f) : ImVec4(0.85f, 0.85f, 0.9f, 1.0f),
-                       "  TP %s", fmt(tp, "dBTP").c_str());
+    if (over) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+    reading("TP " + fmt(tp, "dBTP"));
+    if (over) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("True peak (4x oversampled) of the output since the last reset.\n"
+      tooltipAtMouse("True peak (4x oversampled) of the output since the last reset.\n"
                         "Red: above the limiter ceiling. The limiter bounds sample\n"
                         "peaks; inter-sample peaks can be higher (see D24/D31).");
-    ImGui::SameLine();
+    app::ui::sameLineIfFits(app::ui::buttonWidth("Reset meters"));
     if (ImGui::SmallButton("Reset meters")) resetLoudness();
+    ImGui::PopStyleVar();
   }
 
   // Horizontal gain-reduction bar, 0 .. -24 dB.
@@ -1697,76 +2094,103 @@ struct App {
   // =========================================================== panels ==
   void eqGraphic(float width) {
     static const char* names[] = {"Flat", "Smile", "Bass boost", "Treble boost", "Vocal presence", "Cut lows"};
-    static const float presets[6][10] = {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0},     {6, 5, 3, 0, -3, -3, 0, 3, 5, 6},
-                                         {8, 6, 4, 1, 0, 0, 0, 0, 0, 0},     {0, 0, 0, 0, 0, 1, 3, 5, 6, 7},
-                                         {-4, -3, -1, 0, 2, 4, 4, 2, 0, -1}, {-12, -9, -4, 0, 0, 0, 0, 0, 0, 0}};
-    ImGui::SetNextItemWidth(width * 0.5f);
-    if (ImGui::Combo("Preset", &preset, names, 6) || applyPreset) {
-      applyPreset = false;
-      preset = std::clamp(preset, 0, 5);
-      for (std::size_t i = 0; i < gains.size(); ++i) gains[i] = i < 10 ? presets[preset][i] : 0.0f;
-      paramsDirty = true;
+    static_assert(IM_ARRAYSIZE(names) == app::kGraphicPresets.size());
+    const int current = eq.graphicPreset();
+    const auto field = app::ui::field("Preset", app::ui::comboWidth(names));
+    if (ImGui::BeginCombo(field.c_str(), current < 0 ? "Custom" : names[current])) {
+      for (int i = 0; i < IM_ARRAYSIZE(names); ++i) {
+        if (ImGui::Selectable(names[i], current == i)) {
+          eq.gains = app::kGraphicPresets[static_cast<std::size_t>(i)];
+          paramsDirty = true;
+        }
+        if (current == i) ImGui::SetItemDefaultFocus();
+      }
+      ImGui::EndCombo();
     }
-    static const char* solvers[] = {"ACGE (accurate cascade)", "Solved centres", "Plain"};
-    ImGui::SetNextItemWidth(width * 0.5f);
-    if (ImGui::Combo("Design", &graphicSolver, solvers, 3)) paramsDirty = true;
+    static const char* solvers[] = {"ACGE cascade", "Solved centres", "Plain"};
+    if (panelCombo("Design", &eq.graphicSolver, solvers)) paramsDirty = true;
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("ACGE (Valimaki & Liski 2017): least-squares gains over centres AND\n"
+      tooltipAtMouse("ACGE (Valimaki & Liski 2017): least-squares gains over centres AND\n"
                         "midpoints, within ~1 dB everywhere (measured <= 0.76 dB).\n"
                         "Solved centres (D25): exact at the centres, but can ripple up to\n"
                         "5 dB between them. Plain: sliders straight to the sections.");
     const auto bands = octaveBandsFor(rate);
     const std::size_t n = bands.size();
-    const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float sw = n > 0 ? (width - spacing * static_cast<float>(n - 1)) / static_cast<float>(n) : 20.0f;
-    const float sh = std::max(110.0f, ImGui::GetContentRegionAvail().y * 0.55f);
+    if (n == 0) return;
+    // Wrap the bank into balanced rows before the frequency or gain labels touch.
+    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+    float minWidth = ImGui::CalcTextSize("+12").x;
+    for (const auto& band : bands)
+      minWidth = std::max(minWidth, ImGui::CalcTextSize(bandLabel(band.center.value()).c_str()).x);
+    const auto capacity = static_cast<std::size_t>(std::max(1.0f, (width + spacing) / (minWidth + spacing)));
+    const auto rows = (n + capacity - 1) / capacity;
+    const auto columns = (n + rows - 1) / rows;
+    const float sw = std::floor((width + spacing) / static_cast<float>(columns) - spacing);
+    const float sh = std::max(8.0f * ImGui::GetFontSize(),
+                              ImGui::GetContentRegionAvail().y * 0.55f / static_cast<float>(rows));
     for (std::size_t i = 0; i < n; ++i) {
-      if (i > 0) ImGui::SameLine();
+      if (i % columns != 0) ImGui::SameLine(0.0f, spacing);
+      ImGui::BeginGroup();
       ImGui::PushID(static_cast<int>(i));
-      if (ImGui::VSliderFloat("##g", ImVec2(sw, sh), &gains[i], -kEqRangeDb, kEqRangeDb, "%+.0f"))
+      if (ImGui::VSliderFloat("##g", ImVec2(sw, sh), &eq.gains[i], -kEqRangeDb, kEqRangeDb, "%+.0f"))
         paramsDirty = true;
       if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
-        gains[i] = 0.0f;
+        eq.gains[i] = 0.0f;
         paramsDirty = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s Hz: %+.1f dB (right-click: 0)", bandLabel(bands[i].center.value()).c_str(),
-                          static_cast<double>(gains[i]));
+        tooltipAtMouse("%s Hz: %+.1f dB (right-click: 0)", bandLabel(bands[i].center.value()).c_str(),
+                          static_cast<double>(eq.gains[i]));
       ImGui::PopID();
-    }
-    ImDrawList* d = ImGui::GetWindowDrawList();
-    const ImVec2 lp = ImGui::GetCursorScreenPos();
-    for (std::size_t i = 0; i < n; ++i) {
       const std::string lab = bandLabel(bands[i].center.value());
-      const float cx = lp.x + (sw + spacing) * static_cast<float>(i) + 0.5f * sw;
-      d->AddText(ImVec2(std::max(lp.x, cx - 0.5f * ImGui::CalcTextSize(lab.c_str()).x), lp.y),
-                 IM_COL32(200, 200, 210, 220), lab.c_str());
+      ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 0.5f * (sw - ImGui::CalcTextSize(lab.c_str()).x));
+      ImGui::TextDisabled("%s", lab.c_str());
+      ImGui::EndGroup();
     }
-    ImGui::Dummy(ImVec2(width, ImGui::GetFontSize() + 2.0f));
   }
 
   void resetParametric() {
-    pbands = {};
-    pbands[0] = PBand{false, PType::LowCut, 30.0f, 0.0f, 0.707f, 1};
-    pbands[1] = PBand{true, PType::LowShelf, 110.0f, 0.0f, 0.707f, 1};
-    pbands[2] = PBand{true, PType::Peak, 400.0f, 0.0f, 1.0f, 1};
-    pbands[3] = PBand{true, PType::Peak, 2500.0f, 0.0f, 1.0f, 1};
-    pbands[4] = PBand{true, PType::HighShelf, 8000.0f, 0.0f, 0.707f, 1};
-    pbands[5] = PBand{false, PType::HighCut, 18000.0f, 0.0f, 0.707f, 1};
-    pbands[6] = PBand{false, PType::Notch, 60.0f, 0.0f, 8.0f, 1};
-    pbands[7] = PBand{false, PType::Peak, 5000.0f, 0.0f, 2.0f, 1};
+    eq.pbands = {};
+    eq.pbands[0] = PBand{false, PType::LowCut, 30.0f, 0.0f, 0.707f, 1};
+    eq.pbands[1] = PBand{true, PType::LowShelf, 110.0f, 0.0f, 0.707f, 1};
+    eq.pbands[2] = PBand{true, PType::Peak, 400.0f, 0.0f, 1.0f, 1};
+    eq.pbands[3] = PBand{true, PType::Peak, 2500.0f, 0.0f, 1.0f, 1};
+    eq.pbands[4] = PBand{true, PType::HighShelf, 8000.0f, 0.0f, 0.707f, 1};
+    eq.pbands[5] = PBand{false, PType::HighCut, 18000.0f, 0.0f, 0.707f, 1};
+    eq.pbands[6] = PBand{false, PType::Notch, 60.0f, 0.0f, 8.0f, 1};
+    eq.pbands[7] = PBand{false, PType::Peak, 5000.0f, 0.0f, 2.0f, 1};
   }
 
   void eqParametric() {
-    if (ImGui::BeginTable("pbands", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
-      ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 40.0f);
-      ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 1.2f);
-      ImGui::TableSetupColumn("Freq", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-      ImGui::TableSetupColumn("Gain", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-      ImGui::TableSetupColumn("Q / slope", ImGuiTableColumnFlags_WidthStretch, 1.1f);
-      ImGui::TableHeadersRow();
-      for (std::size_t i = 0; i < pbands.size(); ++i) {
-        auto& b = pbands[i];
+    static const char* const slopes[] = {"12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"};
+    const auto& style = ImGui::GetStyle();
+    ImGui::PushStyleVarX(ImGuiStyleVar_FramePadding, style.ItemInnerSpacing.x);
+    ImGui::PushStyleVarX(ImGuiStyleVar_CellPadding, style.CellPadding.x * 0.5f);
+    ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing, style.ItemInnerSpacing.y);
+
+    // Keep each band in one table row. Stack its four controls in pairs or individually as needed.
+    const float padding = 2.0f * style.FramePadding.x + 1.0f;
+    const float bandW = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize("8").x;
+    const float typeW = app::ui::comboWidth(kPTypeNames);
+    const float freqW = ImGui::CalcTextSize("20000 Hz").x + padding;
+    const float gainW = ImGui::CalcTextSize("+18.0").x + padding;
+    const float slopeW = app::ui::comboWidth(slopes);
+    const float gap = 2.0f * style.CellPadding.x;
+    const float space = ImGui::GetContentRegionAvail().x - bandW;
+    const bool stacked = space < typeW + freqW + gainW + slopeW + 4.0f * gap;
+    const bool single = space < typeW + slopeW + 2.0f * gap;
+    const int columns = single ? 2 : stacked ? 3 : 5;
+    if (ImGui::BeginTable("pbands", columns, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+      ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, bandW);
+      ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, typeW);
+      if (!stacked) {
+        ImGui::TableSetupColumn("Freq", ImGuiTableColumnFlags_WidthStretch, freqW);
+        ImGui::TableSetupColumn("Gain", ImGuiTableColumnFlags_WidthStretch, gainW);
+      }
+      if (!single) ImGui::TableSetupColumn("Q / slope", ImGuiTableColumnFlags_WidthStretch, slopeW);
+      if (!stacked) ImGui::TableHeadersRow();
+      for (std::size_t i = 0; i < eq.pbands.size(); ++i) {
+        auto& b = eq.pbands[i];
         ImGui::PushID(static_cast<int>(i));
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
@@ -1781,19 +2205,19 @@ struct App {
           b.type = static_cast<PType>(t);
           paramsDirty = true;
         }
-        ImGui::TableSetColumnIndex(2);
+        if (!stacked) ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::SliderFloat("##f", &b.freq, 20.0f, 20000.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic))
           paramsDirty = true;
-        ImGui::TableSetColumnIndex(3);
+        if (!single) ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::BeginDisabled(!hasGain(b.type));
-        if (ImGui::SliderFloat("##g", &b.gain, -18.0f, 18.0f, "%+.1f")) paramsDirty = true;
+        if (ImGui::SliderFloat("##g", &b.gain, -18.0f, 18.0f, stacked ? "%+.1f dB" : "%+.1f"))
+          paramsDirty = true;
         ImGui::EndDisabled();
-        ImGui::TableSetColumnIndex(4);
+        if (!stacked) ImGui::TableNextColumn();
         ImGui::SetNextItemWidth(-1.0f);
         if (hasSlope(b.type)) {
-          static const char* slopes[] = {"12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"};
           if (ImGui::Combo("##s", &b.slope, slopes, 4)) paramsDirty = true;
         } else if (ImGui::SliderFloat("##q", &b.q, 0.1f, 30.0f, "Q %.2f", ImGuiSliderFlags_Logarithmic)) {
           paramsDirty = true;
@@ -1803,39 +2227,43 @@ struct App {
       }
       ImGui::EndTable();
     }
+    ImGui::PopStyleVar(3);
     if (ImGui::Button("Reset bands")) {
       resetParametric();
       paramsDirty = true;
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("cuts: Butterworth, exact -3 dB at the corner");
+    ImGui::PushTextWrapPos();
+    ImGui::TextDisabled("Butterworth cuts reach -3 dB at the cutoff frequency.");
+    ImGui::PopTextWrapPos();
   }
 
   void eqMatch() {
-    ImGui::TextWrapped("Match the track's long-term tonal balance to a reference recording "
-                       "(third-octave bands, closed-loop design; level is not matched).");
-    ImGui::BeginDisabled(busy() || e().trackFrames == 0);
+    if (mic) {
+      app::ui::caption("Match EQ is paused during microphone input. Return to Recording to use it.");
+      return;
+    }
+    ImGui::TextWrapped("Choose a second WAV to match its tonal balance. Adjust the amount to taste. Loudness is separate.");
+    ImGui::BeginDisabled(busy() || !fileReady());
     if (ImGui::Button("Choose reference WAV...")) {
       static const SDL_DialogFileFilter filters[] = {{"WAV audio", "wav;wave"}};
-      SDL_ShowOpenFileDialog(&App::onRefChosen, this, window, filters, 1, nullptr, false);
+      showDialog(Pending::Reference, filters);
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", refName.empty() ? "(none)" : refName.c_str());
-    ImGui::SetNextItemWidth(200.0f);
+    const char* reference = refName.empty() ? "(none)" : refName.c_str();
+    app::ui::sameLineIfFits(ImGui::CalcTextSize(reference).x);
+    app::ui::caption(reference);
     float pct = matchAmount * 100.0f;
-    if (ImGui::SliderFloat("Amount", &pct, 0.0f, 100.0f, "%.0f %%")) {
+    if (panelSlider("Amount", &pct, 0.0f, 100.0f, "%.0f %%")) {
       matchAmount = pct / 100.0f;
       redesignMatch();
       paramsDirty = true;
     }
-    ImGui::SetNextItemWidth(200.0f);
-    if (ImGui::SliderFloat("Ignore below peak", &matchRelFloor, 20.0f, 90.0f, "%.0f dB")) {
+    if (panelSlider("Ignore below peak", &matchRelFloor, 20.0f, 90.0f, "%.0f dB")) {
       redesignMatch();
       paramsDirty = true;
     }
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Bands this far below a signal's loudest band hold no real content\n"
+      tooltipAtMouse("Bands this far below a signal's loudest band hold no real content\n"
                         "(only window leakage in tonal material) and are left at 0 dB.");
     if (match) {
       // Wanted change per band (bars) vs the design's predicted change (line).
@@ -1859,40 +2287,62 @@ struct App {
       }
       d->AddPolyline(pred.data(), static_cast<int>(pred.size()), IM_COL32(252, 240, 170, 230), ImDrawFlags_None,
                      2.0f);
-      d->AddText(ImVec2(p0.x + 4.0f, p0.y + 2.0f), IM_COL32(220, 220, 230, 200),
-                 "bars: wanted change   line: predicted (+/-12 dB)");
+      app::ui::caption("Bars show the requested change. The line shows the prediction (+/-12 dB).");
     }
   }
 
-  void panelEq(float width) {
-    int m = static_cast<int>(eqMode);
-    if (ImGui::RadioButton("Graphic", m == 0)) m = 0;
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Parametric", m == 1)) m = 1;
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Match", m == 2)) m = 2;
-    if (m != static_cast<int>(eqMode)) {
-      eqMode = static_cast<EqMode>(m);
+  void eqCompare() {
+    ImGui::PushStyleVarX(ImGuiStyleVar_FramePadding, ImGui::GetStyle().ItemInnerSpacing.x);
+    bool useB = comparison.editingB();
+    if (app::ui::button("EQ A", !useB)) useB = false;
+    if (ImGui::IsItemHovered())
+      tooltipAtMouse("A and B keep independent EQ settings, including volume, for this session.");
+    app::ui::sameLineIfFits(app::ui::buttonWidth("EQ B"));
+    if (app::ui::button("EQ B", useB)) useB = true;
+    if (ImGui::IsItemHovered())
+      tooltipAtMouse("B starts as a copy of A. Edit either setup and switch to compare.");
+    if (comparison.select(eq, useB)) {
+      dragBand = -1;
       paramsDirty = true;
     }
-    if (ImGui::Checkbox("EQ on", &eqOn)) paramsDirty = true;
-    ImGui::SameLine();
-    if (ImGui::Checkbox("Auto headroom", &autoHeadroom)) paramsDirty = true;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lower the output by the EQ's largest boost (exact response maximum).");
-    ImGui::SetNextItemWidth(width * 0.6f);
-    if (ImGui::SliderFloat("Volume", &volumeDb, -30.0f, 12.0f, "%+.1f dB")) paramsDirty = true;
-    static const char* targets[] = {"Stereo", "Mid only", "Side only"};
-    ImGui::SetNextItemWidth(width * 0.4f);
-    if (ImGui::Combo("Apply EQ to", &eqTarget, targets, 3)) paramsDirty = true;
+    const char* copy = useB ? "Copy B to A" : "Copy A to B";
+    app::ui::sameLineIfFits(app::ui::buttonWidth(copy));
+    if (ImGui::Button(copy)) comparison.copyToOther(eq);
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Mid/side (D37): EQ the centre (M = (L+R)/2) or the width\n"
+      tooltipAtMouse("Replace the other setup with the current EQ, including both graphic and parametric bands.");
+    ImGui::PopStyleVar();
+  }
+
+  void panelEq(float width) {
+    int m = static_cast<int>(eq.mode);
+    if (ImGui::RadioButton("Graphic", m == 0)) m = 0;
+    app::ui::sameLineIfFits(app::ui::checkWidth("Parametric"));
+    if (ImGui::RadioButton("Parametric", m == 1)) m = 1;
+    app::ui::sameLineIfFits(app::ui::checkWidth("Match"));
+    if (ImGui::RadioButton("Match", m == 2)) m = 2;
+    if (m != static_cast<int>(eq.mode)) {
+      eq.mode = static_cast<EqMode>(m);
+      dragBand = -1;
+      paramsDirty = true;
+    }
+    if (eq.mode != EqMode::Match) eqCompare();
+    if (ImGui::Checkbox("EQ on", &eq.on)) paramsDirty = true;
+    app::ui::sameLineIfFits(app::ui::checkWidth("Auto headroom"));
+    if (ImGui::Checkbox("Auto headroom", &eq.autoHeadroom)) paramsDirty = true;
+    if (ImGui::IsItemHovered()) tooltipAtMouse("Lower the output by the EQ's largest boost (exact response maximum).");
+    if (panelSlider("Volume", &eq.volumeDb, -30.0f, 12.0f, "%+.1f dB")) paramsDirty = true;
+    static const char* targets[] = {"Stereo", "Mid only", "Side only"};
+    if (ImGui::Combo(app::ui::field("Apply EQ to", app::ui::comboWidth(targets)).c_str(), &eq.target, targets, 3))
+      paramsDirty = true;
+    if (ImGui::IsItemHovered())
+      tooltipAtMouse("Mid/side (D37): EQ the centre (M = (L+R)/2) or the width\n"
                         "(S = (L-R)/2) only. Switching fades the EQ out and back in.");
     ImGui::Separator();
-    if (eqMode == EqMode::Graphic) eqGraphic(width);
-    if (eqMode == EqMode::Parametric) eqParametric();
-    if (eqMode == EqMode::Match) eqMatch();
-    ImGui::TextDisabled("max boost %+.1f dB", eqOn ? eqMaxDb : 0.0);
-    if (!eqNote.empty()) ImGui::TextDisabled("%s", eqNote.c_str());
+    if (eq.mode == EqMode::Graphic) eqGraphic(width);
+    if (eq.mode == EqMode::Parametric) eqParametric();
+    if (eq.mode == EqMode::Match) eqMatch();
+    ImGui::TextDisabled("max boost %+.1f dB", eq.on ? eqMaxDb : 0.0);
+    if (!eqNote.empty()) app::ui::caption(eqNote.c_str());
   }
 
   // The limiter's mode sets its latency, so it is rebuilt (with its matched
@@ -1915,20 +2365,21 @@ struct App {
 
   void sliderD(const char* label, double& v, float lo, float hi, const char* fmt, bool logs = false) {
     float f = static_cast<float>(v);
-    if (ImGui::SliderFloat(label, &f, lo, hi, fmt, logs ? ImGuiSliderFlags_Logarithmic : 0)) {
+    if (panelSlider(label, &f, lo, hi, fmt, logs ? ImGuiSliderFlags_Logarithmic : 0)) {
       v = static_cast<double>(f);
       paramsDirty = true;
     }
   }
 
   void panelDynamics() {
-    ImGui::SeparatorText("Compressor (feed-forward, soft knee, linked)");
+    ImGui::SeparatorText("Compressor");
+    app::ui::caption("Lower the threshold to reduce loud peaks. GR shows how much gain is being removed.");
     if (ImGui::Checkbox("On##comp", &compOn)) paramsDirty = true;
-    ImGui::SameLine();
     static const char* det[] = {"Peak", "RMS"};
     int dm = comp.detector == LevelDetector::Rms ? 1 : 0;
-    ImGui::SetNextItemWidth(90.0f);
-    if (ImGui::Combo("Detector", &dm, det, 2)) {
+    app::ui::sameLineIfFits(app::ui::comboWidth(det) + ImGui::CalcTextSize("Detector").x +
+                            ImGui::GetStyle().ItemInnerSpacing.x);
+    if (panelCombo("Detector", &dm, det)) {
       comp.detector = dm == 1 ? LevelDetector::Rms : LevelDetector::Peak;
       paramsDirty = true;
     }
@@ -1939,15 +2390,14 @@ struct App {
     sliderD("Release", comp.releaseMs, 5.0f, 2000.0f, "%.0f ms", true);
     if (ImGui::Checkbox("Auto makeup", &autoMakeup)) paramsDirty = true;
     if (!autoMakeup) {
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(160.0f);
+      app::ui::sameLineIfFits(13.0f * ImGui::GetFontSize());
       sliderD("Makeup", comp.makeupDb, -12.0f, 24.0f, "%+.1f dB");
     }
     grBar("GR", compOn ? static_cast<double>(e().compGrDb.load()) : 0.0);
     {
       // Static curve: output level vs input level (dB), makeup included.
       ImDrawList* d = ImGui::GetWindowDrawList();
-      const float side = std::min(ImGui::GetContentRegionAvail().x, 170.0f);
+      const float side = std::min(ImGui::GetContentRegionAvail().x, 13.0f * ImGui::GetFontSize());
       const ImVec2 p0 = ImGui::GetCursorScreenPos();
       ImGui::InvisibleButton("curve", ImVec2(side, side));
       const ImVec2 p1(p0.x + side, p0.y + side);
@@ -1966,31 +2416,34 @@ struct App {
       d->AddPolyline(pts.data(), static_cast<int>(pts.size()), IM_COL32(245, 150, 40, 255), ImDrawFlags_None, 2.0f);
       const float xt = p0.x + side * static_cast<float>((comp.thresholdDb + 60.0) / 60.0);
       d->AddLine(ImVec2(xt, p0.y), ImVec2(xt, p1.y), IM_COL32(120, 200, 255, 90));
-      d->AddText(ImVec2(p0.x + 3.0f, p0.y + 2.0f), IM_COL32(220, 220, 230, 200), "out vs in (dB, 0 dB line)");
+      d->AddText(ImVec2(p0.x + 3.0f, p0.y + 2.0f), IM_COL32(220, 220, 230, 200), "Output vs input (dB)");
     }
-    ImGui::SeparatorText("Limiter (look-ahead, ceiling guaranteed)");
-    if (ImGui::Checkbox("On##lim", &limOn)) paramsDirty = true;
-    ImGui::SameLine();
-    ImGui::SameLine();
+    ImGui::SeparatorText("Look-ahead limiter");
+    ImGui::PushID("lim");
+    if (ImGui::Checkbox("On", &limOn)) paramsDirty = true;
+    app::ui::sameLineIfFits(app::ui::checkWidth("True peak"));
     if (ImGui::Checkbox("True peak", &lim.truePeak)) rebuildLimiter();
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Detect on the 4x interpolated signal (BS.1770 true peak) so\n"
+      tooltipAtMouse("Detect on the 4x interpolated signal (BS.1770 true peak) so\n"
                         "inter-sample peaks are held near the ceiling too (measured\n"
                         "residual <= 0.2 dB). Adds %zu samples of latency.",
                         Limiter::kTruePeakExtra);
     ImGui::TextDisabled("latency %.2f ms",
                         e().lim ? static_cast<double>(e().lim->latencyFrames()) * 1e3 / rate : 0.0);
     sliderD("Ceiling", lim.ceilingDb, -12.0f, 0.0f, "%.1f dBFS");
-    sliderD("Release##lim", lim.releaseMs, 5.0f, 500.0f, "%.0f ms", true);
+    sliderD("Release", lim.releaseMs, 5.0f, 500.0f, "%.0f ms", true);
     grBar("GR", limOn ? static_cast<double>(e().limGrDb.load()) : 0.0);
-    ImGui::TextDisabled(lim.truePeak ? "True-peak mode: inter-sample peaks held within ~0.2 dB."
-                                     : "Sample peaks only; inter-sample peaks can exceed it.");
+    app::ui::caption(lim.truePeak ? "Inter-sample peaks stay within about 0.2 dB of the ceiling."
+                                  : "The ceiling limits sample peaks. Inter-sample peaks can exceed it.");
+    ImGui::PopID();
 
-    ImGui::SeparatorText("De-esser (dynamic EQ band)");
+    ImGui::SeparatorText("De-esser (dynamic EQ)");
     ImGui::PushID("deess");
     if (ImGui::Checkbox("On", &deessOn)) paramsDirty = true;
-    float f = static_cast<float>(deess.frequency.value());
-    if (ImGui::SliderFloat("Frequency", &f, 2000.0f, 12000.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic)) {
+    const float maxDeess = std::min(12000.f, static_cast<float>(0.45 * rate));
+    float f = std::min(static_cast<float>(deess.frequency.value()), maxDeess);
+    if (panelSlider("Frequency", &f, std::min(2000.f,maxDeess/2), maxDeess, "%.0f Hz",
+                    ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) {
       deess.frequency = FrequencyHz{std::min(static_cast<double>(f), 0.45 * rate)};
       paramsDirty = true;
     }
@@ -2001,30 +2454,24 @@ struct App {
     grBar("Cut", deessOn ? static_cast<double>(e().deessGrDb.load()) : 0.0);
     ImGui::PopID();
 
-    ImGui::SeparatorText("Multiband compressor (3 bands, LR4)");
+    ImGui::SeparatorText("Multiband compressor");
     ImGui::PushID("mb");
     if (ImGui::Checkbox("On", &mbOn)) paramsDirty = true;
-    ImGui::SetNextItemWidth(120.0f);
-    ImGui::SliderFloat("Low split", &mbLowHz, 60.0f, 600.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
+    panelSlider("Low split", &mbLowHz, 60.0f, 600.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
     if (ImGui::IsItemDeactivatedAfterEdit()) rebuildMultiband();
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(120.0f);
-    ImGui::SliderFloat("High split", &mbHighHz, 1000.0f, 8000.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
+    panelSlider("High split", &mbHighHz, 1000.0f, 8000.0f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
     if (ImGui::IsItemDeactivatedAfterEdit()) rebuildMultiband();
     static const char* bandNames[] = {"Low", "Mid", "High"};
     for (std::size_t b = 0; b < 3; ++b) {
       ImGui::PushID(static_cast<int>(b));
       if (ImGui::Checkbox(bandNames[b], &mb.bandOn[b])) paramsDirty = true;
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(110.0f);
-      sliderD("Thr", mb.band[b].thresholdDb, -60.0f, 0.0f, "%.0f dB");
-      ImGui::SameLine();
-      ImGui::SetNextItemWidth(90.0f);
-      sliderD("Ratio", mb.band[b].ratio, 1.0f, 20.0f, "%.1f", true);
+      app::ui::sameLineIfFits(8.0f * ImGui::GetFontSize());
       grBar("GR", mbOn ? static_cast<double>(e().mbGrDb[b].load()) : 0.0);
+      sliderD("Threshold", mb.band[b].thresholdDb, -60.0f, 0.0f, "%.0f dB");
+      sliderD("Ratio", mb.band[b].ratio, 1.0f, 20.0f, "%.1f", true);
       ImGui::PopID();
     }
-    ImGui::TextDisabled("Bands sum to an exact all-pass when neutral (flat magnitude).");
+    app::ui::caption("The three LR4 bands have a flat combined magnitude response when neutral.");
     ImGui::PopID();
   }
 
@@ -2048,17 +2495,17 @@ struct App {
   }
 
   void panelTransform() {
-    ImGui::TextWrapped("Offline pitch shift / time stretch of the loaded track (the original is "
-                       "kept; Revert restores it).");
-    ImGui::RadioButton("PSOLA (voice, solo instrument; pYIN marks)", &method, 0);
-    ImGui::RadioButton("Phase vocoder, classic (tones exact)", &method, 1);
-    ImGui::RadioButton("Phase vocoder, PGHI (sharper transients)", &method, 2);
-    ImGui::RadioButton("Hybrid: harmonic/percussive split", &method, 3);
-    ImGui::SliderFloat("Pitch", &shiftSemis, -12.0f, 12.0f, "%+.1f semitones");
-    ImGui::SliderFloat("Tempo", &tempoPct, 50.0f, 200.0f, "%.0f %%");
-    ImGui::BeginDisabled(busy() || original.empty());
+    ImGui::TextWrapped("Change the key or speed. Render works from the original recording. Try 75%% tempo to practice more slowly.");
+    ImGui::RadioButton("PSOLA (voice or solo)", &method, 0);
+    ImGui::RadioButton("Classic phase vocoder", &method, 1);
+    ImGui::RadioButton("PGHI phase vocoder", &method, 2);
+    ImGui::RadioButton("Hybrid", &method, 3);
+    panelSlider("Pitch", &shiftSemis, -12.0f, 12.0f, "%+.1f semitones");
+    panelSlider("Tempo", &tempoPct, 50.0f, 200.0f, "%.0f %%");
+    if (!fileReady()) app::ui::caption("Choose Recording, then Open WAV or Demo to enable Render.");
+    ImGui::BeginDisabled(busy() || !fileReady() || original.empty());
     if (ImGui::Button("Render")) startTransform();
-    ImGui::SameLine();
+    app::ui::sameLineIfFits(app::ui::buttonWidth("Revert to original"));
     if (ImGui::Button("Revert to original")) {
       auto o = original;
       if (installTrack(std::move(o), originalFrames, originalRate, originalName)) status = "Reverted: " + originalName;
@@ -2067,74 +2514,84 @@ struct App {
     if (busy() && job->kind == Job::Transform) ImGui::TextDisabled("rendering...");
     ImGui::Separator();
     static const char* notes[] = {
-        "PSOLA moves the harmonics but keeps each period's waveform, so formants stay put "
-        "(a natural voice). Needs one periodic source.",
-        "Classic vocoder with phase locking: tones exact (1e-6 Hz), but attacks smear "
-        "(29 % of a click's energy within 1 ms at x1.5, measured).",
-        "PGHI (Prusa & Holighaus): phase integrated along time AND frequency; attacks stay "
-        "compact (53 % within 1 ms at x1.5), tones within 4e-5.",
-        "Hybrid (Driedger et al.): harmonic part through PGHI, percussive part through short "
-        "overlap-add; on our click test it matches PGHI (77 % within 5 ms)."};
+        "PSOLA works best with one voice or solo instrument. Try a vocoder for chords.",
+        "Classic works well on sustained tones. For clearer drum hits, try PGHI or Hybrid.",
+        "PGHI keeps attacks clearer when changing the tempo. Try it on piano or plucked strings.",
+        "Hybrid processes drum hits and sustained tones separately. Try it on a full mix."};
     ImGui::TextWrapped("%s", notes[std::clamp(method, 0, 3)]);
-    if (method > 0)
-      ImGui::TextWrapped("Any vocoder pitch shift moves the formants too (the 'chipmunk' effect).");
+    if (method > 0) app::ui::caption("Large pitch shifts may also change the character of a voice.");
   }
 
   void panelSettings() {
     ImGui::SeparatorText("Smooth cuts");
-    ImGui::SliderFloat("Crossfade", &fadeMs, 1.0f, 100.0f, "%.0f ms");
+    panelSlider("Crossfade", &fadeMs, 1.0f, 100.0f, "%.0f ms");
     if (ImGui::IsItemDeactivatedAfterEdit()) rebuildReader();
-    static const char* curves[] = {"Linear (correlated)", "Raised cosine", "Equal power (uncorrelated)"};
-    if (ImGui::Combo("Curve", &fadeCurve, curves, 3)) rebuildReader();
+    static const char* curves[] = {"Linear", "Raised cosine", "Equal power"};
+    if (panelCombo("Curve", &fadeCurve, curves)) rebuildReader();
+    if (ImGui::IsItemHovered())
+      tooltipAtMouse("Use linear for correlated signals and equal power for uncorrelated signals.");
     ImGui::TextWrapped("Seeks, loop seams and A-B loops crossfade over this time; play/pause ramps "
                        "5 ms; EQ, compressor and limiter switches crossfade 20 ms.");
     ImGui::SeparatorText("Analyzer");
     int bpo = bandsPerOctave == 3 ? 1 : 0;
     if (ImGui::RadioButton("1/3 octave", bpo == 1)) bpo = 1;
-    ImGui::SameLine();
+    app::ui::sameLineIfFits(app::ui::checkWidth("octave"));
     if (ImGui::RadioButton("octave", bpo == 0)) bpo = 0;
     if ((bpo == 1 ? 3 : 1) != bandsPerOctave) {
       bandsPerOctave = bpo == 1 ? 3 : 1;
       rebuildAnalyzer();
     }
-    ImGui::SliderFloat("Floor", &dbFloor, -140.0f, -40.0f, "%.0f dB");
+    panelSlider("Floor", &dbFloor, -140.0f, -40.0f, "%.0f dB");
     if (ImGui::IsItemDeactivatedAfterEdit()) {
       rebuildAnalyzer();
       refreshOverviewPixels();
     }
     ImGui::SeparatorText("Export");
-    ImGui::Checkbox("Normalize loudness on export", &exportNormalize);
+    ImGui::Checkbox("Normalize loudness", &exportNormalize);
     ImGui::BeginDisabled(!exportNormalize);
     {
       const char* names[4];
       for (int i = 0; i < 4; ++i) names[i] = kExportTargets[i].name;
-      ImGui::Combo("Target", &exportTarget, names, 4);
-      ImGui::SliderFloat("True-peak ceiling", &exportCeilingDb, -6.0f, 0.0f, "%.1f dBTP");
+      panelCombo("Target", &exportTarget, names);
+      if (exportTarget == 0) app::ui::caption("Spotify, YouTube, Tidal and Amazon");
+      panelSlider("True-peak ceiling", &exportCeilingDb, -6.0f, 0.0f, "%.1f dBTP");
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Gain to the target integrated loudness (BS.1770-5), then the\n"
+      tooltipAtMouse("Gain to the target integrated loudness (BS.1770-5), then the\n"
                         "true-peak limiter at the ceiling if needed; the result reports\n"
                         "honestly if the target cannot be reached under the ceiling.");
-    ImGui::Checkbox("Linear-phase EQ in export", &exportLinearPhase);
+    ImGui::Checkbox("Linear-phase EQ", &exportLinearPhase);
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("D37: the same EQ magnitude as an 8191-tap symmetric FIR (exact linear\n"
+      tooltipAtMouse("D37: the same EQ magnitude as an 8191-tap symmetric FIR (exact linear\n"
                         "phase, no phase smear; pre-ringing instead). Export only: live\n"
                         "playback stays minimum-phase. Latency is compensated.");
-    ImGui::BeginDisabled(busy() || e().trackFrames == 0);
-    if (ImGui::Button("Export processed WAV (24-bit stereo)...")) {
-      static const SDL_DialogFileFilter filters[] = {{"WAV audio", "wav"}};
-      SDL_ShowSaveFileDialog(&App::onWavChosen, this, window, filters, 1, nullptr);
-    }
-    ImGui::EndDisabled();
+    ImGui::BeginDisabled(busy() || !fileReady());
+    static const SDL_DialogFileFilter wav[] = {{"WAV audio", "wav"}};
+    if (ImGui::Button("Export WAV (24-bit)...")) showDialog(Pending::ExportWav, wav);
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Renders the whole track through the same engine code you hear\n"
+      tooltipAtMouse("Renders the whole stereo track through the same engine code you hear\n"
                         "(EQ, compressor, volume, limiter), aligned to the source.");
+    app::ui::sameLineIfFits(app::ui::buttonWidth("Export A-B..."));
+    ImGui::BeginDisabled(!validSelection());
+    if (ImGui::Button("Export A-B..."))
+      showDialog(Pending::ExportWav, wav, ExportRange{static_cast<std::size_t>(markA), static_cast<std::size_t>(markB)});
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+      tooltipAtMouse("Set A before B to export that section as a standalone 24-bit stereo WAV. Loop can be off.");
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    if (busy() && job->kind == Job::Export) {
+      const float progress = job->renderProgress.load();
+      ImGui::ProgressBar(progress, ImVec2(-1.0f, 0), progress >= 1.0f ? "Finishing export..." : nullptr);
+      ImGui::BeginDisabled(job->cancelled.load());
+      if (ImGui::Button("Cancel export")) job->cancelled.store(true);
+      ImGui::EndDisabled();
+    }
     if (!lastExport.empty()) ImGui::TextWrapped("%s", lastExport.c_str());
     ImGui::BeginDisabled(!overview);
-    if (ImGui::Button("Export track spectrogram as SVG...")) {
+    if (ImGui::Button("Save spectrogram SVG...")) {
       static const SDL_DialogFileFilter filters[] = {{"SVG image", "svg"}};
-      SDL_ShowSaveFileDialog(&App::onSvgChosen, this, window, filters, 1, nullptr);
+      showDialog(Pending::ExportSvg, filters);
     }
     ImGui::EndDisabled();
   }
@@ -2148,19 +2605,21 @@ struct App {
     st.height = 460;
     st.title = "Spectrogram: " + trackName;
     auto svg = svgSpectrogram(*overview, FrequencyHz{std::min(20000.0, 0.5 * rate)}, 900, 300, st);
-    std::string p = path;
-    if (p.size() < 4 || p.substr(p.size() - 4) != ".svg") p += ".svg";
+    const auto p = withExtension(path, ".svg");
     if (!svg.ok()) {
       status = "SVG export failed.";
       return;
     }
-    auto w = writeTextFile(p, svg.value());
-    status = w.ok() ? "Wrote " + p : "Cannot write " + p;
+    app::ExportFile file;
+    const bool saved = file.prepare(p) && writeTextFile(file.path(), svg.value()).ok() && file.publish();
+    status = saved ? "Wrote " + p : "Cannot write " + p;
   }
 
   void selectReference(int index) {
     WavData w;
     if (!referenceDemo.select(index, w)) return;
+    if (arrangeView) stopPreview();
+    arrangeView = false;
     referenceView = true;
     tunerView = false;
     paramsDirty = true;
@@ -2173,32 +2632,44 @@ struct App {
     const auto& d = referenceDemo.data;
     const auto& m = referenceDemo.measured;
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 size(std::max(240.0f, ImGui::GetContentRegionAvail().x), chordPlot ? 124.0f : 150.0f);
+    const float line = ImGui::GetTextLineHeight(), pad = 0.5f * line;
+    const ImVec2 size(ImGui::GetContentRegionAvail().x, (chordPlot ? 9.5f : 11.5f) * line);
+    const float margin = ImGui::CalcTextSize("Fresh result").x + 3 * pad;
+    const float left = origin.x + margin, width = size.x - margin - pad;
+    if (width <= 0) return;
     ImGui::InvisibleButton(chordPlot ? "reference-chords" : "reference-notes", size);
     auto* draw = ImGui::GetWindowDrawList();
-    const float margin = ImGui::CalcTextSize("Fresh result").x + 22.0f;
-    const float left = origin.x + margin, width = size.x - margin - 11.0f;
-    auto x = [&](double t) { return left + static_cast<float>(t / d.duration) * width; };
+    const float top = origin.y + pad, bottom = origin.y + size.y - 2 * line;
+    auto x = [&](double t) { return left + static_cast<float>(std::clamp(t / d.duration, 0.0, 1.0)) * width; };
     const ImU32 refColor = IM_COL32(105, 212, 182, 255), actualColor = IM_COL32(115, 170, 255, 255);
     draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(22, 29, 35, 255), 5);
-    for (int i = 0; i <= 5; ++i) {
-      const double time = d.duration * i / 5;
-      char label[24]; std::snprintf(label, sizeof label, "%.1fs", time);
-      draw->AddLine(ImVec2(x(time), origin.y + 6), ImVec2(x(time), origin.y + size.y - 20), IM_COL32(50, 61, 70, 255));
-      draw->AddText(ImVec2(std::min(x(time), origin.x + size.x - 45), origin.y + size.y - 17), IM_COL32(180, 191, 200, 255), label);
+    char label[32];
+    std::snprintf(label, sizeof label, "%.1fs", d.duration);
+    const float tickW = ImGui::CalcTextSize(label).x;
+    const int ticks = std::clamp(static_cast<int>(width / (tickW + pad)), 1, 6);
+    for (int i = 0; i < ticks; ++i) {
+      const double time = ticks > 1 ? d.duration * i / (ticks - 1) : 0.0;
+      std::snprintf(label, sizeof label, "%.1fs", time);
+      draw->AddLine(ImVec2(x(time), top), ImVec2(x(time), bottom), IM_COL32(50, 61, 70, 255));
+      const float textW = ImGui::CalcTextSize(label).x;
+      if (textW <= width)
+        draw->AddText(ImVec2(x(time) - textW * static_cast<float>(time / d.duration), bottom + pad),
+                      IM_COL32(180, 191, 200, 255), label);
     }
     if (chordPlot) {
-      draw->AddText(ImVec2(origin.x + 7, origin.y + 14), refColor, "Reference");
-      draw->AddText(ImVec2(origin.x + 7, origin.y + 47), actualColor, "Fresh result");
-      draw->AddText(ImVec2(origin.x + 7, origin.y + 80), IM_COL32(200, 200, 200, 255), "Comparison");
-      for (const auto& c : d.chords) {
-        draw->AddRectFilled(ImVec2(x(c.start), origin.y + 11), ImVec2(x(c.end), origin.y + 35), refColor);
-        if (x(c.end) - x(c.start) > 68) {
-          draw->PushClipRect(ImVec2(x(c.start), origin.y + 11), ImVec2(x(c.end), origin.y + 35), true);
-          draw->AddText(ImVec2(x(c.start) + 3, origin.y + 15), IM_COL32(10, 30, 25, 255), c.label.c_str());
-          draw->PopClipRect();
-        }
-      }
+      const float rowH = (bottom - top) / 3;
+      const float textY = top + (rowH - line) / 2;
+      draw->AddText(ImVec2(origin.x + pad, textY), refColor, "Reference");
+      draw->AddText(ImVec2(origin.x + pad, textY + rowH), actualColor, "Fresh result");
+      draw->AddText(ImVec2(origin.x + pad, textY + 2 * rowH), IM_COL32(200, 200, 200, 255), "Comparison");
+      const auto segment = [&](double start, double end, int row, ImU32 color, const char* name) {
+        const float y = top + row * rowH;
+        draw->AddRectFilled(ImVec2(x(start), y + pad / 2), ImVec2(x(end), y + rowH - pad / 2), color);
+        // Short segments still expose their full names on hover.
+        if (x(end) - x(start) >= ImGui::CalcTextSize(name).x + pad)
+          draw->AddText(ImVec2(x(start) + pad / 2, textY + row * rowH), IM_COL32(10, 22, 35, 255), name);
+      };
+      for (const auto& c : d.chords) segment(c.start, c.end, 0, refColor, c.label.c_str());
       const auto& cells = referenceDemo.result.comparisons;
       for (std::size_t i = 0; i < cells.size();) {
         const auto& c = cells[i];
@@ -2206,32 +2677,38 @@ struct App {
         std::size_t next = i + 1;
         while (next < cells.size() && cells[next].actual == c.actual && cells[next].label == c.label && std::abs(cells[next].start - end) < 1e-8)
           end = cells[next++].end;
-        draw->AddRectFilled(ImVec2(x(c.start), origin.y + 45), ImVec2(x(end) - .5f, origin.y + 68), actualColor);
-        if (x(end) - x(c.start) > 36) {
-          draw->PushClipRect(ImVec2(x(c.start), origin.y + 45), ImVec2(x(end), origin.y + 68), true);
-          draw->AddText(ImVec2(x(c.start) + 3, origin.y + 48), IM_COL32(10, 22, 40, 255), app::reference::actualName(c).c_str());
-          draw->PopClipRect();
-        }
+        segment(c.start, end, 1, actualColor, app::reference::actualName(c).c_str());
         i = next;
       }
       for (const auto& c : cells) {
         const auto color = c.expected < 0 ? IM_COL32(97, 103, 111, 255) : c.expected == c.actual ? refColor : IM_COL32(226, 104, 102, 255);
-        draw->AddRectFilled(ImVec2(x(c.start), origin.y + 79), ImVec2(x(c.end) + .4f, origin.y + 95), color);
+        draw->AddRectFilled(ImVec2(x(c.start), bottom - rowH + pad), ImVec2(x(c.end), bottom - pad), color);
       }
     } else {
-      auto y = [&](double midi) { return origin.y + 126.0f - static_cast<float>((std::clamp(midi, 36.0, 96.0) - 36) / 60) * 112.0f; };
-      draw->AddText(ImVec2(origin.x + 7, origin.y + 10), refColor, "C7");
-      draw->AddText(ImVec2(origin.x + 7, origin.y + 62), actualColor, "Pitch");
-      draw->AddText(ImVec2(origin.x + 7, origin.y + 112), refColor, "C2");
+      auto y = [&](double midi) { return bottom - pad - static_cast<float>((std::clamp(midi, 36.0, 96.0) - 36) / 60) * (bottom - top - line); };
+      draw->AddText(ImVec2(origin.x + pad, top), refColor, "C7");
+      draw->AddText(ImVec2(origin.x + pad, (top + bottom - line) / 2), actualColor, "Pitch");
+      draw->AddText(ImVec2(origin.x + pad, bottom - line), refColor, "C2");
       for (const auto& n : d.notes)
         draw->AddRectFilled(ImVec2(x(n.start), y(n.midi) - 2), ImVec2(x(n.end), y(n.midi) + 2), refColor);
       for (const auto& p : m.pitch)
         if (p.estimate.voiced) draw->AddCircleFilled(ImVec2(x(p.timeSeconds), y(69 + 12 * std::log2(p.estimate.frequencyHz / 440))), 1.5f, actualColor);
     }
-    draw->AddLine(ImVec2(x(position), origin.y + 2), ImVec2(x(position), origin.y + size.y - 19), IM_COL32(255, 220, 125, 255), 2);
+    draw->AddLine(ImVec2(x(position), top), ImVec2(x(position), bottom), IM_COL32(255, 220, 125, 255), 2);
     if (ImGui::IsItemHovered()) {
       const double time = std::clamp(static_cast<double>((ImGui::GetIO().MousePos.x - left) / width) * d.duration, 0.0, d.duration);
-      ImGui::SetTooltip("%.3f s - click to seek", time);
+      if (ImGui::BeginTooltip()) {
+        ImGui::Text("%.3f s - click to seek", time);
+        if (chordPlot) {
+          ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 25 * line);
+          for (const auto& c : d.chords)
+            if (time >= c.start && time < c.end) ImGui::Text("Reference: %s", c.label.c_str());
+          for (const auto& c : referenceDemo.result.comparisons)
+            if (time >= c.start && time < c.end) ImGui::Text("Fresh result: %s", app::reference::actualName(c).c_str());
+          ImGui::PopTextWrapPos();
+        }
+        ImGui::EndTooltip();
+      }
       if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) seek(time);
     }
   }
@@ -2241,22 +2718,29 @@ struct App {
     app::ui::heading("Reference recordings");
     ImGui::BeginDisabled(b.busy());
     if (ImGui::Button("Open reference suite...")) {
-      static const SDL_DialogFileFilter filter[] = {{"Reference suite", "tsv"}};
-      SDL_ShowOpenFileDialog(&App::onSuiteChosen, this, window, filter, 1, nullptr, false);
+      openFileDialog(Pending::ReferenceSuite);
     }
     ImGui::EndDisabled();
-    ImGui::SameLine(); app::ui::caption("Expected notes and words, compared with the actual reading");
+    const char* caption = "Expected notes and words, compared with the actual reading";
+    app::ui::sameLineIfFits(ImGui::CalcTextSize(caption).x);
+    app::ui::caption(caption);
     if (ImGui::CollapsingHeader("Saved collection results")) ImGui::TextWrapped("%s", b.summary.c_str());
-    if (!b.error.empty()) ImGui::TextColored(ImVec4(1, .55f, .5f, 1), "%s", b.error.c_str());
+    if (!b.error.empty()) {
+      ImGui::PushTextWrapPos();
+      ImGui::TextColored(ImVec4(1, .55f, .5f, 1), "%s", b.error.c_str());
+      ImGui::PopTextWrapPos();
+    }
     if (b.entries.empty()) {
-      ImGui::TextWrapped("Open reference-suite.tsv from the prepared audio collection. It contains real guitar recordings with chord/note labels and speech with published transcripts.");
+      ImGui::TextWrapped("This optional view needs a prepared collection. Open reference-suite.tsv from its folder and keep the recordings beside it.");
+      ImGui::TextWrapped("For an ordinary WAV file, go to Analyzer. For a score or instrument, use Arrange or Music & tuner.");
+      if (ImGui::Button("Go to Analyzer")) selectView(0);
       return;
     }
     ImGui::Separator();
     ImGui::BeginDisabled(b.busy());
     const char* kinds[] = {"Guitar chords", "Guitar pitch", "Spoken words"};
     for (int kind = 0; kind < 3; ++kind) {
-      if (kind) ImGui::SameLine();
+      if (kind) app::ui::sameLineIfFits(app::ui::checkWidth(kinds[kind]));
       if (ImGui::RadioButton(kinds[kind], referenceKind == kind)) {
         for (std::size_t i = 0; i < b.entries.size(); ++i) {
           const auto& entry = b.entries[i];
@@ -2265,64 +2749,90 @@ struct App {
         }
       }
     }
-    ImGui::SetNextItemWidth(std::min(480.0f, ImGui::GetContentRegionAvail().x));
-    if (ImGui::BeginCombo("Recording", b.selected >= 0 ? b.data.id.c_str() : "Choose a recording")) {
+    const char* preview = b.selected >= 0 ? b.data.id.c_str() : "Choose a recording";
+    const float previewW = ImGui::CalcTextSize(preview).x + ImGui::GetFrameHeight() +
+                           2 * ImGui::GetStyle().FramePadding.x + 1;
+    std::string picker;
+    if (previewW > ImGui::GetContentRegionAvail().x) {
+      ImGui::TextWrapped("Recording: %s", preview);
+      preview = "Change recording";
+      picker = "##Recording";
+      ImGui::SetNextItemWidth(app::ui::buttonWidth(preview) + ImGui::GetFrameHeight());
+    } else {
+      picker = app::ui::field("Recording", previewW);
+    }
+    if (ImGui::BeginCombo(picker.c_str(), preview)) {
       for (std::size_t i = 0; i < b.entries.size(); ++i) {
         const auto& entry = b.entries[i];
         const int kind = entry.kind == "speech" ? 2 : entry.mode == "pitch" ? 1 : 0;
-        if (kind == referenceKind && ImGui::Selectable(entry.id.c_str(), b.selected == static_cast<int>(i))) selectReference(static_cast<int>(i));
+        if (kind != referenceKind) continue;
+        const int index = static_cast<int>(i);
+        ImGui::PushID(index);
+        if (app::ui::wrappedSelectable(entry.id.c_str(), b.selected == index)) selectReference(index);
+        ImGui::PopID();
       }
       ImGui::EndCombo();
     }
-    ImGui::SameLine(); if (ImGui::Button("Run recognition again") && b.selected >= 0) selectReference(b.selected);
+    app::ui::sameLineIfFits(app::ui::buttonWidth("Run recognition again"));
+    if (ImGui::Button("Run recognition again") && b.selected >= 0) selectReference(b.selected);
     ImGui::EndDisabled();
     if (b.selected < 0) return;
     const auto& d = b.data;
     const double position = static_cast<double>(e().shownPos.load()) / rate;
-    if (ImGui::Button(e().playing.load() ? "Pause" : "Play", ImVec2(80, 0))) setPlaying(!e().playing.load());
-    ImGui::SameLine(); if (ImGui::Button("Stop")) { setPlaying(false); seek(0); }
-    ImGui::SameLine();
+    if (ImGui::Button(e().playing.load() ? "Pause" : "Play", ImVec2(app::ui::buttonWidth("Pause"), 0)))
+      setPlaying(!e().playing.load());
+    app::ui::sameLineIfFits(app::ui::buttonWidth("Stop"));
+    if (ImGui::Button("Stop")) stopPlayback();
+    app::ui::sameLineIfFits(app::ui::buttonWidth("Next mismatch"));
     if (ImGui::Button("Next mismatch")) {
       double target = -1;
       for (const auto& c : b.result.comparisons)
         if (c.expected >= 0 && c.expected != c.actual) { if (target < 0) target = c.start; if (c.start > position + .1) { target = c.start; break; } }
       if (target >= 0) seek(target);
     }
-    ImGui::SameLine(); ImGui::Text("%.2f / %.2f s", position, d.duration);
+    char elapsed[64];
+    std::snprintf(elapsed, sizeof elapsed, "%.2f / %.2f s", position, d.duration);
+    app::ui::sameLineIfFits(ImGui::CalcTextSize(elapsed).x);
+    ImGui::TextUnformatted(elapsed);
     float pos = static_cast<float>(position);
     ImGui::SetNextItemWidth(-1);
     if (ImGui::SliderFloat("##reference-position", &pos, 0, static_cast<float>(d.duration), "%.3f s")) seek(pos);
     ImGui::TextWrapped("%s", d.stats.c_str());
     if (d.mode == "chords") ImGui::TextWrapped("MMathEn recognizes chord quality and bass locally. The timeline score below compares major/minor only.");
+    ImGui::PushTextWrapPos();
     if (b.busy()) ImGui::TextUnformatted("Analyzing the original WAV on a worker thread...");
     else if (b.ready && d.kind != "speech") {
       if (b.result.eligible > 0) ImGui::TextColored(ImVec4(.45f, .8f, 1, 1), "%s: %.1f%% %s on %.2f %s", b.measured.engine.c_str(), 100 * b.result.accuracy(), d.mode == "chords" ? "major/minor agreement" : "within 50 cents", b.result.eligible, d.mode == "chords" ? "supported seconds" : "eligible frames");
       else ImGui::TextUnformatted("Fresh result: not scored - no supported reference segments.");
     }
+    ImGui::PopTextWrapPos();
     ImGui::Separator();
     if (d.mode == "chords") {
       const app::reference::Chord* expected = nullptr;
       const app::reference::Comparison* actual = nullptr;
       for (const auto& c : d.chords) if (position >= c.start && position < c.end) expected = &c;
       for (const auto& c : b.result.comparisons) if (position >= c.start && position < c.end) actual = &c;
-      ImGui::Text("Reference: %s", expected ? expected->label.c_str() : "unannotated");
-      ImGui::SameLine(380 * app::ui::unit()); ImGui::Text("Fresh chord: %s", actual ? app::reference::actualName(*actual).c_str() : "uncovered / analyzing");
+      ImGui::TextWrapped("Reference: %s    Fresh chord: %s", expected ? expected->label.c_str() : "unannotated",
+                         actual ? app::reference::actualName(*actual).c_str() : "uncovered / analyzing");
+      ImGui::PushTextWrapPos();
       if (actual) ImGui::TextColored(actual->expected < 0 ? ImVec4(.7f, .7f, .7f, 1) : actual->expected == actual->actual ? ImVec4(.5f, 1, .75f, 1) : ImVec4(1, .55f, .5f, 1), "%s", actual->expected < 0 ? "UNSCORED: chord outside the major/minor vocabulary" : actual->expected == actual->actual ? "MATCH under major/minor rules" : "MISMATCH under major/minor rules");
+      ImGui::PopTextWrapPos();
       drawReferencePlot(position, true);
       if (ImGui::CollapsingHeader("Compare chord shapes / notes")) {
         ImGui::TextWrapped("Example voicings in standard guitar tuning. The reference shape uses the supported major/minor reduction, so extensions may be omitted; finger positions are not measured.");
-        if (ImGui::BeginTable("reference-shapes", 2)) {
+        const int shapeColumns = ImGui::GetContentRegionAvail().x >= 600 * app::ui::unit() ? 2 : 1;
+        if (ImGui::BeginTable("reference-shapes", shapeColumns)) {
           ImGui::TableNextColumn(); ImGui::TextUnformatted("Expected triad");
           ImGui::PushID("expected-shape");
           if (const auto* shape = app::tuner::shapeForState(expected ? expected->state : -1))
             app::tuner::diagram(*shape, 290 * app::ui::unit());
-          else ImGui::TextUnformatted("No supported shape available");
+          else ImGui::TextWrapped("No supported shape available");
           ImGui::PopID();
           ImGui::TableNextColumn(); ImGui::TextUnformatted("Detected triad");
           ImGui::PushID("detected-shape");
           if (const auto* shape = app::tuner::shapeForState(actual ? actual->actual : -1))
             app::tuner::diagram(*shape, 290 * app::ui::unit());
-          else ImGui::TextUnformatted("No supported shape available");
+          else ImGui::TextWrapped("No supported shape available");
           ImGui::PopID();
           ImGui::EndTable();
         }
@@ -2334,12 +2844,20 @@ struct App {
       if (index && std::abs(points[index - 1].timeSeconds - position) < std::abs(points[index].timeSeconds - position)) --index;
       const auto& p = points[index];
       const bool covered = std::abs(p.timeSeconds - position) <= 256 / b.measured.rate;
-      if (covered && p.estimate.voiced) ImGui::Text("Fresh YIN pitch: %.2f Hz (%s)", p.estimate.frequencyHz, noteText(p.estimate.frequencyHz).c_str());
-      else ImGui::TextUnformatted(covered ? "Fresh YIN pitch: unvoiced" : "Fresh YIN pitch: uncovered");
+      if (covered && p.estimate.voiced) ImGui::TextWrapped("Fresh YIN pitch: %.2f Hz (%s)", p.estimate.frequencyHz, noteText(p.estimate.frequencyHz).c_str());
+      else ImGui::TextWrapped("%s", covered ? "Fresh YIN pitch: unvoiced" : "Fresh YIN pitch: uncovered");
       if (d.kind != "speech" && covered && d.pitch[index].hz > 0) {
-        ImGui::SameLine(); ImGui::Text("| Reference %.2f Hz", d.pitch[index].hz);
-        if (p.estimate.voiced) { ImGui::SameLine(); ImGui::Text("| Error %+.1f cents", 1200 * std::log2(p.estimate.frequencyHz / d.pitch[index].hz)); }
-      } else { ImGui::SameLine(); ImGui::TextDisabled("| Pitch reference: not available for this window"); }
+        app::ui::sameLineIfFits(ImGui::CalcTextSize("Reference 00000.00 Hz").x);
+        ImGui::TextWrapped("Reference %.2f Hz", d.pitch[index].hz);
+        if (p.estimate.voiced) {
+          app::ui::sameLineIfFits(ImGui::CalcTextSize("Error +00000.0 cents").x);
+          ImGui::TextWrapped("Error %+.1f cents", 1200 * std::log2(p.estimate.frequencyHz / d.pitch[index].hz));
+        }
+      } else {
+        const char* unavailable = "Pitch reference: not available for this window";
+        app::ui::sameLineIfFits(ImGui::CalcTextSize(unavailable).x);
+        app::ui::caption(unavailable);
+      }
     }
     std::string sounding;
     for (const auto& n : d.notes) if (position >= n.start && position < n.end) {
@@ -2348,25 +2866,44 @@ struct App {
       if (name.ok()) sounding += name.value();
     }
     if (d.kind == "guitar") {
-      if (d.notes.empty()) ImGui::TextUnformatted("Individual note pitches and timings are not annotated for this recording.");
+      if (d.notes.empty()) ImGui::TextWrapped("Individual note pitches and timings are not annotated for this recording.");
       else ImGui::TextWrapped("Annotated notes sounding: %s", sounding.empty() ? "none" : sounding.c_str());
     }
     if (!d.notes.empty() || d.kind == "speech") drawReferencePlot(position, false);
-    ImGui::TextDisabled("%s", d.mode == "chords" ? "Green: all annotated notes. Red: chord mismatch. Gray: unscored. Click a plot to seek." : d.kind == "speech" ? "Blue: fresh voice-pitch estimate. No verified speech-pitch reference. Click to seek." : "Green: annotated notes. Blue: fresh voiced pitch. Only isolated note windows are scored. Click to seek.");
+    app::ui::caption(d.mode == "chords" ? "Green: all annotated notes. Red: chord mismatch. Gray: unscored. Click a plot to seek." : d.kind == "speech" ? "Blue: fresh voice-pitch estimate. No verified speech-pitch reference. Click to seek." : "Green: annotated notes. Blue: fresh voiced pitch. Only isolated note windows are scored. Click to seek.");
     if (d.kind == "speech") {
       ImGui::TextWrapped("Published transcript: %s", d.transcript.c_str());
       ImGui::TextWrapped("Whisper base.en (saved separate recognizer): %s", d.estimate.c_str());
       std::string word;
       for (const auto& w : d.words) if (position >= w.start && position < w.end) word = w.text;
+      ImGui::PushTextWrapPos();
       ImGui::TextColored(ImVec4(.5f, .8f, 1, 1), "Current word (estimated timing): %s", word.empty() ? "--" : word.c_str());
+      ImGui::PopTextWrapPos();
       if (ImGui::CollapsingHeader("Word-by-word errors")) {
         for (const auto& edit : d.edits) if (edit.operation != "match")
           ImGui::TextWrapped("%s: expected [%s], recognized [%s]", edit.operation.c_str(), edit.expected.c_str(), edit.actual.c_str());
       }
     }
-    if (!d.notes.empty() && ImGui::CollapsingHeader("All reference notes / exact timings")) {
-      if (ImGui::BeginTable("reference-notes", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 160))) {
-        for (const char* h : {"Start (s)", "End (s)", "MIDI pitch", "Hz from MIDI", "String index"}) ImGui::TableSetupColumn(h);
+    if (!d.notes.empty() && ImGui::CollapsingHeader("Reference note timings")) {
+      const float available = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize;
+      const float padding = 2 * ImGui::GetStyle().CellPadding.x;
+      const bool compact = available < 5 * (ImGui::CalcTextSize("String index").x + padding);
+      const char* headers[] = {"Start (s)", "End (s)", compact ? "MIDI" : "MIDI pitch",
+                               compact ? "Hz" : "Hz from MIDI", compact ? "String" : "String index"};
+      char duration[32];
+      std::snprintf(duration, sizeof duration, "%.6f", d.duration);
+      const char* values[] = {duration, duration, "127.0000", "12543.854", "5"};
+      float widths[5], tableW = 0;
+      for (int i = 0; i < 5; ++i) {
+        widths[i] = std::max(ImGui::CalcTextSize(headers[i]).x, ImGui::CalcTextSize(values[i]).x) + 1;
+        tableW += widths[i] + padding;
+      }
+      const auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
+                         ImGuiTableFlags_SizingStretchProp;
+      if (ImGui::BeginTable("reference-timings", 5, flags, ImVec2(0, 12 * ImGui::GetFontSize()),
+                            std::max(tableW, available))) {
+        for (int i = 0; i < 5; ++i) ImGui::TableSetupColumn(headers[i], ImGuiTableColumnFlags_WidthStretch, widths[i]);
+        ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
         for (const auto& n : d.notes) {
           ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::Text("%.6f", n.start);
@@ -2378,7 +2915,7 @@ struct App {
         ImGui::EndTable();
       }
     }
-    if (ImGui::CollapsingHeader("What this test proves / sources")) {
+    if (ImGui::CollapsingHeader("Test scope and sources")) {
       if (d.id.starts_with("PD-"))
         ImGui::TextWrapped("WBOSITG (2008), acoustic guitar recordings released into the public domain by their author. https://commons.wikimedia.org/wiki/File:A-major.ogg and the linked B-G recordings. The uploader names each chord; individual notes, bass inversions and precise timing are not independently annotated. Audio, source pages and file hashes are saved with the collection.");
       else if (d.kind == "guitar")
@@ -2389,87 +2926,201 @@ struct App {
     }
   }
 
+  static std::string timeLabel(double seconds) {
+    const auto cs = std::llround(seconds * 100.0);
+    char text[40];
+    std::snprintf(text, sizeof text, "%02lld:%02lld.%02lld", cs / 6000, cs / 100 % 60, cs % 100);
+    return text;
+  }
+
+  void drawSeekBar() {
+    if (!fileReady() || waveform.empty()) return;
+    app::ui::sameLineIfFits(190.0f * app::ui::unit());
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    ImGui::InvisibleButton("##waveform", ImVec2(width, ImGui::GetFrameHeight()));
+    const auto p = ImGui::GetItemRectMin(), q = ImGui::GetItemRectMax();
+    const bool hovered = ImGui::IsItemHovered();
+    const bool dragging = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const float fraction = std::clamp((ImGui::GetMousePos().x - p.x) / width, 0.0f, 1.0f);
+    if (hovered || dragging) {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+      const double time = fraction * trackSeconds;
+      if (ImGui::IsItemClicked() || (dragging && ImGui::GetIO().MouseDelta.x != 0.0f)) seek(time);
+      tooltipAtMouse("%s   Drag to seek", timeLabel(time).c_str());
+    }
+    auto* d = ImGui::GetWindowDrawList();
+    const auto x = [&](std::uint64_t frame) {
+      return p.x + width * static_cast<float>(static_cast<double>(frame) / static_cast<double>(e().trackFrames));
+    };
+    d->AddRectFilled(p, q, ImGui::GetColorU32(hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), 5.0f);
+    const auto marker = IM_COL32(255, 190, 93, 255);
+    if (validSelection())
+      d->AddRectFilled({x(markA), p.y}, {x(markB), q.y}, IM_COL32(255, 190, 93, 35));
+    const float cursor = x(e().shownPos.load());
+    const float mid = (p.y + q.y) * 0.5f;
+    const int columns = std::clamp(static_cast<int>(width * 0.5f), 1, static_cast<int>(waveform.size()));
+    const float step = width / static_cast<float>(columns);
+    std::size_t i = 0;
+    for (int col = 0; col < columns; ++col) {
+      const auto end = static_cast<std::size_t>(col + 1) * waveform.size() / static_cast<std::size_t>(columns);
+      float peak = 0.0f;
+      for (; i < end; ++i) peak = std::max(peak, waveform[i]);
+      const float h = std::max(1.0f, (mid - p.y - 2.0f) * peak);
+      const float left = p.x + step * static_cast<float>(col);
+      d->AddRectFilled({left, mid - h}, {left + step - 0.5f, mid + h},
+                       left < cursor ? ImGui::GetColorU32(app::ui::accent) : IM_COL32(112, 143, 168, 255));
+    }
+    for (const auto mark : {markA, markB})
+      if (mark >= 0) d->AddLine({x(mark), p.y}, {x(mark), q.y}, marker, 2.0f);
+    if (hovered) d->AddLine({p.x + width * fraction, p.y}, {p.x + width * fraction, q.y}, IM_COL32_WHITE);
+    d->AddLine({cursor, p.y}, {cursor, q.y}, IM_COL32_WHITE, 2.0f);
+  }
+
+  void setMark(long long& mark) {
+    mark = static_cast<long long>(e().shownPos.load());
+    setLoopMarks();
+  }
+
+  void drawSelection() {
+    if (markA < 0 && markB < 0) return;
+    const auto label = [&](long long mark) {
+      return mark < 0 ? std::string("--:--.--") : timeLabel(static_cast<double>(mark) / fileRate);
+    };
+    std::string text = "A " + label(markA) + "    B " + label(markB);
+    if (validSelection()) {
+      text += "    " + timeLabel(static_cast<double>(markB - markA) / fileRate);
+      if (!loop) text += " selected";
+      else if (e().loopA.load() >= 0) text += " loop";
+      else text += " selected. Loop needs at least " + std::to_string(2 * fadeFrames(fileRate)) + " frames.";
+    } else if (markA >= 0 && markB >= 0) {
+      text += "    Set B after A.";
+    }
+    app::ui::sameLineIfFits(ImGui::CalcTextSize(text.c_str()).x);
+    ImGui::PushTextWrapPos();
+    ImGui::TextColored(ImVec4(1.0f, .76f, .4f, 1.0f), "%s", text.c_str());
+    ImGui::PopTextWrapPos();
+  }
+
+  void playbackKeys() {
+    const auto& io = ImGui::GetIO();
+    if (arrangeView || !fileReady() || io.WantTextInput || ImGui::IsAnyItemActive() || io.KeyCtrl || io.KeyAlt || io.KeySuper ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false) && !io.NavVisible) setPlaying(!e().playing.load());
+    const double step = io.KeyShift ? 0.1 : 5.0;
+    const double position = static_cast<double>(e().shownPos.load()) / fileRate;
+    if (ImGui::IsKeyPressed(ImGuiKey_J)) seek(position - step);
+    if (ImGui::IsKeyPressed(ImGuiKey_L)) seek(position + step);
+    if (!referenceView && ImGui::IsKeyPressed(ImGuiKey_A, false)) setMark(markA);
+    if (!referenceView && ImGui::IsKeyPressed(ImGuiKey_B, false)) setMark(markB);
+  }
+
   void drawTransport() {
+    const auto& style = ImGui::GetStyle();
     int mode = e().mode.load();
     if (ImGui::RadioButton("Recording", mode != kMic) && mode != kFile) returnToFile();
-    ImGui::SameLine();
+    app::ui::sameLineIfFits(app::ui::checkWidth("Microphone"));
+    ImGui::BeginDisabled(busy());
     if (ImGui::RadioButton("Microphone", mode == kMic) && mode != kMic) {
       refreshMics();
-      startMic();
+      startMic(micChoice);
     }
+    ImGui::EndDisabled();
     mode = e().mode.load();
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
     if (mode != kMic) {
+      app::ui::sameLineIfFits(app::ui::buttonWidth("Open WAV...") + style.ItemSpacing.x + app::ui::buttonWidth("Demo"));
       ImGui::BeginDisabled(busy());
-      if (ImGui::Button("Open WAV...")) {
-        static const SDL_DialogFileFilter filters[] = {{"WAV audio", "wav;wave"}};
-        SDL_ShowOpenFileDialog(&App::onOpenChosen, this, window, filters, 1, nullptr, false);
-      }
+      if (ImGui::Button("Open WAV...")) openFileDialog(Pending::Open);
       ImGui::SameLine();
       if (ImGui::Button("Demo")) loadDemo();
       ImGui::EndDisabled();
+      app::ui::sameLineIfFits(app::ui::buttonWidth("Shortcuts"));
+      if (ImGui::Button("Shortcuts")) help.open(app::help::Keys);
+      drawSelection();
       ImGui::Spacing();
       const bool playing = e().playing.load();
-      ImGui::BeginDisabled(e().trackFrames == 0);
-      if (ImGui::Button(playing ? "Pause" : "Play", ImVec2(64.0f, 0.0f))) setPlaying(!playing);
+      ImGui::BeginDisabled(!fileReady());
+      if (ImGui::Button(playing ? "Pause" : "Play", ImVec2(app::ui::buttonWidth("Pause"), 0))) setPlaying(!playing);
       ImGui::SameLine();
-      if (ImGui::Button("Stop")) {
-        e().playing.store(false);
-        seek(0.0);
-      }
-      ImGui::SameLine();
+      if (ImGui::Button("Stop")) stopPlayback();
+      app::ui::sameLineIfFits(app::ui::checkWidth("Loop"));
       if (ImGui::Checkbox("Loop", &loop)) e().loop.store(loop);
-      ImGui::SameLine();
-      if (ImGui::Button("A")) {
-        markA = static_cast<long long>(e().shownPos.load());
-        setLoopMarks();
-      }
-      ImGui::SameLine();
-      if (ImGui::Button("B")) {
-        markB = static_cast<long long>(e().shownPos.load());
-        setLoopMarks();
-      }
-      ImGui::SameLine();
+      if (ImGui::IsItemHovered()) tooltipAtMouse("Repeat between A and B, or the whole recording if no valid loop is set.");
+      app::ui::sameLineIfFits(app::ui::buttonWidth("Set A"));
+      if (app::ui::button("Set A", markA >= 0)) setMark(markA);
+      app::ui::sameLineIfFits(app::ui::buttonWidth("Set B"));
+      if (app::ui::button("Set B", markB >= 0)) setMark(markB);
+      app::ui::sameLineIfFits(app::ui::buttonWidth("Clear A-B"));
+      ImGui::BeginDisabled(markA < 0 && markB < 0);
       if (ImGui::Button("Clear A-B")) {
         markA = markB = -1;
         setLoopMarks();
       }
-      ImGui::SameLine();
-      ImGui::Text("%.1f / %.1f s", static_cast<double>(e().shownPos.load()) / rate, trackSeconds);
       ImGui::EndDisabled();
-    } else {
-      ImGui::SetNextItemWidth(300.0f);
-      const std::string cur =
-          micChoice == 0 ? std::string("System default") : micNames[static_cast<std::size_t>(micChoice - 1)];
-      if (ImGui::BeginCombo("Device", cur.c_str())) {
-        if (ImGui::Selectable("System default", micChoice == 0)) {
-          micChoice = 0;
-          startMic();
+      const auto elapsed = timeLabel(static_cast<double>(e().shownPos.load()) / rate) + " / " + timeLabel(trackSeconds);
+      app::ui::sameLineIfFits(ImGui::CalcTextSize(elapsed.c_str()).x);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(elapsed.c_str());
+      drawSeekBar();
+      ImGui::EndDisabled();
+    }
+    if (mic || (retryMic && !audioError.empty())) {
+      const bool useDefault = micChoice == SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+      const std::string cur = !mic ? "Choose input" : useDefault ? "System default" : deviceName(mic);
+      const float extraW = ImGui::CalcTextSize("Device").x + style.ItemInnerSpacing.x +
+                           style.ItemSpacing.x + app::ui::buttonWidth("Refresh");
+      const float deviceW = app::ui::buttonWidth(cur.c_str()) + ImGui::GetFrameHeight();
+      app::ui::sameLineIfFits(std::max(300.0f * app::ui::unit(), deviceW) + extraW);
+      const float width = std::max(ImGui::GetContentRegionAvail().x - extraW,
+                                   app::ui::buttonWidth("System default") + ImGui::GetFrameHeight());
+      const bool longName = deviceW > width;
+      ImGui::SetNextItemWidth(std::min(width, std::max(300.0f * app::ui::unit(), deviceW)));
+      if (ImGui::BeginCombo("Device", longName ? "Change input" : cur.c_str())) {
+        if (ImGui::Selectable("System default", useDefault)) startMic();
+        for (std::size_t i = 0; i < micNames.size(); ++i) {
+          ImGui::PushID(static_cast<int>(i));
+          if (app::ui::wrappedSelectable(micNames[i].c_str(), micChoice == micIds[i])) startMic(micIds[i]);
+          ImGui::PopID();
         }
-        for (std::size_t i = 0; i < micNames.size(); ++i)
-          if (ImGui::Selectable(micNames[i].c_str(), micChoice == static_cast<int>(i + 1))) {
-            micChoice = static_cast<int>(i + 1);
-            startMic();
-          }
         ImGui::EndCombo();
       }
-      ImGui::SameLine();
+      app::ui::sameLineIfFits(app::ui::buttonWidth("Refresh"));
       if (ImGui::Button("Refresh")) refreshMics();
+      if (mic) {
+        if (useDefault || longName) app::ui::caption(deviceName(mic));
+        const bool stalled = now() - lastInput > 1.0;
+        char level[48];
+        std::snprintf(level, sizeof level, "Input peak %.1f dBFS", inputPeakDb);
+        const float width = std::min(ImGui::GetContentRegionAvail().x, app::ui::buttonWidth("Input peak -120.0 dBFS"));
+        const float fill = static_cast<float>(std::clamp((inputPeakDb + 90.0) / 90.0, 0.0, 1.0));
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
+        ImGui::ProgressBar(fill, ImVec2(width, 0),
+                           stalled ? "No input frames" : inputFrames ? level : "Starting microphone");
+        ImGui::PopStyleColor();
+        const char* hint = stalled ? "Check the device or reconnect the microphone."
+                           : inputFrames >= app::kMicRate && inputPeakDb < -65.0
+                               ? "Very quiet. Check the microphone connection and input level." : nullptr;
+        if (hint) {
+          app::ui::sameLineIfFits(ImGui::CalcTextSize(hint).x);
+          app::ui::caption(hint);
+        }
+      }
+    }
+    if (!audioError.empty()) {
+      ImGui::PushTextWrapPos();
+      ImGui::TextColored(ImVec4(1, .65f, .42f, 1), "%s", audioError.c_str());
+      ImGui::PopTextWrapPos();
     }
   }
 
-  void drawHeader() {
-    const float u = app::ui::unit();
-    app::ui::heading("MMathEn", 22);
-    ImGui::SameLine(170 * u);
-    if (app::ui::button("Analyzer", !referenceView && !tunerView)) { referenceView = tunerView = false; paramsDirty = true; }
-    ImGui::SameLine();
-    if (app::ui::button("Music & tuner", tunerView)) { referenceView = false; tunerView = true; paramsDirty = true; }
-    ImGui::SameLine();
-    if (app::ui::button("Reference recordings", referenceView)) {
-      referenceView = true; tunerView = false; paramsDirty = true;
+  void selectView(int requested) {
+    if (arrangeView != (requested == 3)) stopPreview();
+    if (requested == 0) showStart=true;
+    arrangeView = requested == 3;
+    tunerView = requested == 1;
+    referenceView = requested == 2;
+    paramsDirty = true;
+    if (referenceView) {
+      if (mic) returnToFile();
       if (referenceDemo.entries.empty()) {
         const char* base = SDL_GetBasePath();
         const auto nearby = std::filesystem::path(base ? base : "") / "reference-suite.tsv";
@@ -2487,69 +3138,434 @@ struct App {
       }
       if (!referenceDemo.entries.empty() && !referenceDemo.busy()) selectReference(std::max(0, referenceDemo.selected));
     }
-    if (ImGui::GetContentRegionAvail().x > 1080 * u) ImGui::SameLine(ImGui::GetWindowWidth() - 350 * u);
-    else ImGui::Spacing();
+  }
+
+  bool showStart=true;
+
+  bool atStart() const {
+    return showStart && !arrangeView && !tunerView && !referenceView && !mic &&
+           !retryMic && !fileReady() && audioError.empty();
+  }
+
+  static constexpr std::array panelHelp{app::help::Equalizer,app::help::Dynamics,app::help::Pitch,
+                                        app::help::Repair,app::help::Export};
+
+  int currentHelp() const {
+    using namespace app::help;
+    if (arrangeView) return Orchestra;
+    if (referenceView) return References;
+    if (tunerView) return mic || tunerPanel.instrument==app::tuner::General ? Tuning : Instruments;
+    if (atStart()) return Start;
+    return panelHelp[activePanel];
+  }
+
+  void openFileDialog(Pending kind) {
+    static const SDL_DialogFileFilter score[] = {{"MMathEn arrangement", "mmusic"}};
+    static const SDL_DialogFileFilter suite[] = {{"Reference suite", "tsv"}};
+    static const SDL_DialogFileFilter audio[] = {{"WAV audio", "wav;wave"}};
+    showDialog(kind,kind==Pending::ReferenceSuite ? suite : kind==Pending::Open ? audio : score);
+  }
+
+  void fileKeys() {
+    const auto& io=ImGui::GetIO();
+    if (!io.KeyCtrl || io.KeyAlt || io.KeySuper || io.KeyShift || io.WantTextInput ||
+        ImGui::IsAnyItemActive() || ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup) ||
+        busy() || referenceDemo.busy()) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_O,false))
+      openFileDialog(arrangeView ? Pending::OpenScore : referenceView ? Pending::ReferenceSuite : Pending::Open);
+    else if (arrangeView && ImGui::IsKeyPressed(ImGuiKey_S,false)) openFileDialog(Pending::SaveScore);
+  }
+
+  void drawStart() {
+    using namespace app::ui;
+    const float u=unit();
+    const auto& style=ImGui::GetStyle();
+    const auto available=ImGui::GetContentRegionAvail();
+    const float width=std::min(available.x,990*u);
+    const auto x=ImGui::GetCursorPosX()+.5f*(available.x-width);
+    const float margin=std::clamp((available.y-510*u)*.25f,0.f,90*u);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY()+margin);
+    ImGui::SetCursorPosX(x);
+    if (ImGui::BeginChild("start",{width,0},ImGuiChildFlags_None,ImGuiWindowFlags_NoBackground)) {
+      heading("What would you like to do?",28);
+      caption("Drop a WAV recording or an editable .mmusic score anywhere on this window.");
+      ImGui::Spacing();
+      const bool wide=width>740*u;
+      const float column=wide ? std::floor((width-style.ItemSpacing.x-style.ScrollbarSize)/2) : 0;
+      const auto flags=ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize;
+      if (ImGui::BeginChild("compose",{column,0},flags)) {
+        ImGui::TextColored(accent,"MAKE MUSIC");
+        heading("Build an arrangement",21);
+        ImGui::TextWrapped("Start with the four-part example, choose Orchestra for 20 parts, or choose Blank to write your own.");
+        if (button("Arrange",true)) selectView(3);
+        sameLineIfFits(buttonWidth("Open score..."));
+        if (ImGui::Button("Open score...")) openFileDialog(Pending::OpenScore);
+        ImGui::Separator();
+        heading("Play or tune",21);
+        ImGui::TextWrapped("Try sounds on the piano keys, or select Microphone in the tuner to check your pitch.");
+        if (ImGui::Button("Play piano")) {
+          const auto old=tunerPanel.pitchRange();
+          tunerPanel.selectInstrument(app::tuner::Piano);
+          if (old!=tunerPanel.pitchRange()) {
+            hist.assign(app::precisionHistorySize(rate,tunerPanel.pitchRange()),0);
+            histPos=0; resetTuner();
+          }
+          tunerPanel.music.playOnClick=true;
+          selectView(1);
+        }
+        sameLineIfFits(buttonWidth("Open tuner"));
+        if (ImGui::Button("Open tuner")) selectView(1);
+      }
+      ImGui::EndChild();
+      if (wide) ImGui::SameLine();
+      if (ImGui::BeginChild("recordings",{column,0},flags)) {
+        ImGui::TextColored(accent,"WORK WITH AUDIO");
+        heading("Explore a recording",21);
+        ImGui::TextWrapped("Listen, loop a phrase, adjust the sound and export a copy. Try the built-in demo without a file.");
+        if (button("Open WAV...",true)) openFileDialog(Pending::Open);
+        sameLineIfFits(buttonWidth("Play demo"));
+        if (ImGui::Button("Play demo")) loadDemo();
+        ImGui::Separator();
+        heading("Check a live signal",21);
+        ImGui::TextWrapped("See the microphone level and spectrum. Live input stays out of the speakers.");
+        if (ImGui::Button("Use microphone")) { refreshMics(); startMic(micChoice); }
+        sameLineIfFits(buttonWidth("Analyzer controls"));
+        if (ImGui::Button("Analyzer controls")) showStart=false;
+      }
+      ImGui::EndChild();
+      ImGui::Spacing();
+      if (ImGui::Button("Getting started")) help.open(app::help::Start);
+      sameLineIfFits(buttonWidth("Keyboard shortcuts"));
+      if (ImGui::Button("Keyboard shortcuts")) help.open(app::help::Keys);
+      sameLineIfFits(buttonWidth("No sound?"));
+      if (ImGui::Button("No sound?")) help.open(app::help::Sound);
+      if (status!=startMessage) ImGui::TextWrapped("%s",status.c_str());
+    }
+    ImGui::EndChild();
+  }
+
+  void drawHeader() {
+    const float u = app::ui::unit();
+    app::ui::heading("MMathEn", 22);
+    static constexpr const char* views[] = {"Analyzer", "Music & tuner", "Reference recordings", "Arrange"};
+    int view = arrangeView ? 3 : referenceView ? 2 : tunerView ? 1 : 0;
+    int requested = -1;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float remaining = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x - ImGui::GetItemRectMax().x;
+    float navWidth = 0.0f;
+    for (const char* name : views) navWidth += gap + app::ui::buttonWidth(name);
+    if (navWidth + gap + app::ui::buttonWidth("Help  F1") <= remaining) {
+      for (int i = 0; i < IM_ARRAYSIZE(views); ++i) {
+        ImGui::SameLine();
+        if (app::ui::button(views[i], view == i)) requested = i;
+      }
+    } else {
+      const float comboW = app::ui::comboWidth(views);
+      app::ui::sameLineIfFits(comboW);
+      ImGui::SetNextItemWidth(comboW);
+      if (ImGui::Combo("##view", &view, views, IM_ARRAYSIZE(views))) requested = view;
+    }
+    if (requested>=0) selectView(requested);
+    app::ui::sameLineIfFits(app::ui::buttonWidth("Help  F1"));
+    if (ImGui::Button("Help  F1")) help.open(currentHelp());
+    const float muteW = app::ui::buttonWidth("Unmute sound");
+    const float controlsW = muteW + 130.0f * u + 2.0f * gap + ImGui::CalcTextSize("MUTED").x;
+    const float left = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - controlsW;
+    if (ImGui::GetItemRectMax().x + gap <= ImGui::GetWindowPos().x + left) ImGui::SameLine(left);
     const bool silent = SDL_GetAudioStreamGain(play) == 0;
     if (silent) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(.50f, .23f, .11f, 1));
-    if (ImGui::Button(silent ? "Unmute sound" : "Mute sound", ImVec2(130 * u, 0))) {
+    if (ImGui::Button(silent ? "Unmute sound" : "Mute sound", ImVec2(muteW, 0))) {
       output.muted = !silent;
       if (silent && output.volume == 0) output.volume = .5f;
       if (!output.apply(play)) status = std::string("Sound control failed: ") + SDL_GetError();
     }
     if (silent) ImGui::PopStyleColor();
-    ImGui::SameLine(); ImGui::SetNextItemWidth(130 * u);
+    app::ui::sameLineIfFits(130 * u);
+    ImGui::SetNextItemWidth(130 * u);
     float percent = output.volume * 100;
     if (ImGui::SliderFloat("##output-volume", &percent, 0, 100, "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
       output.volume = percent / 100; output.muted = false;
       if (!output.apply(play)) status = std::string("Volume change failed: ") + SDL_GetError();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Listening volume. Analysis and exported audio are unchanged.");
-    if (silent) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1, .68f, .38f, 1), "MUTED"); }
+    if (ImGui::IsItemHovered()) tooltipAtMouse("Output: %s\nListening volume. Analysis and exported audio are unchanged.", deviceName(play));
+    if (silent) {
+      app::ui::sameLineIfFits(ImGui::CalcTextSize("MUTED").x);
+      ImGui::TextColored(ImVec4(1, .68f, .38f, 1), "MUTED");
+    }
     ImGui::Separator();
   }
 
-  static void pushPending(void* user, Pending kind, const char* const* list) {
-    auto* a = static_cast<App*>(user);
-    if (!list || !list[0]) return;  // error or cancelled
-    std::lock_guard<std::mutex> lock(a->pendingMu);
-    a->pending.emplace_back(kind, list[0]);
+  void showDialog(Pending kind, const SDL_DialogFileFilter* filters,
+                  std::optional<ExportRange> range = std::nullopt) {
+    if (dialogOpen || overwrite) return;
+    dialogOpen = true;
+    fileNotice.clear();
+    auto* dialog = new Dialog{choices, {kind, trackGeneration, range, {}}};
+    if (kind == Pending::SaveScore || kind == Pending::ExportMix) {
+      dialog->request.generation = scoreGeneration;
+      dialog->request.requestedScore = arrangement.score;
+    }
+    if (kind == Pending::ExportSvg || kind == Pending::ExportWav ||
+        kind == Pending::SaveScore || kind == Pending::ExportMix)
+      SDL_ShowSaveFileDialog(onChosen, dialog, window, filters, 1, nullptr);
+    else
+      SDL_ShowOpenFileDialog(onChosen, dialog, window, filters, 1, nullptr, false);
   }
-  static void SDLCALL onOpenChosen(void* u, const char* const* l, int) { pushPending(u, Pending::Open, l); }
-  static void SDLCALL onSuiteChosen(void* u, const char* const* l, int) { pushPending(u, Pending::ReferenceSuite, l); }
-  static void SDLCALL onRefChosen(void* u, const char* const* l, int) { pushPending(u, Pending::Reference, l); }
-  static void SDLCALL onSvgChosen(void* u, const char* const* l, int) { pushPending(u, Pending::ExportSvg, l); }
-  static void SDLCALL onWavChosen(void* u, const char* const* l, int) { pushPending(u, Pending::ExportWav, l); }
+
+  // SDL can call back from another thread or even after shutdown. Queue
+  // cancellation as well so a cancelled Save never resumes a pending Open.
+  static void SDLCALL onChosen(void* user, const char* const* list, int) {
+    std::unique_ptr<Dialog> dialog(static_cast<Dialog*>(user));
+    auto queue = dialog->queue.lock();
+    if (!queue) return;
+    dialog->request.failed = !list;
+    if (list && list[0]) dialog->request.path = list[0];
+    std::lock_guard<std::mutex> lock(queue->mutex);
+    queue->ready.push_back(std::move(dialog->request));
+  }
+
+  void applyChoice(Choice item, bool confirmed = false) {
+    if (item.path.empty()) {
+      if (item.kind == Pending::SaveScore) incoming.reset();
+      if (item.failed) fileNotice = "The file picker could not open. Check your desktop file dialog service.";
+      return;
+    }
+    if (item.kind == Pending::Open) return loadPath(item.path);
+    if (item.kind == Pending::OpenScore) return openScore(item.path);
+    if (item.kind == Pending::ReferenceSuite) {
+      if (!referenceDemo.busy() && referenceDemo.open(item.path)) selectReference(0);
+      return;
+    }
+    if (item.kind == Pending::SaveScore || item.kind == Pending::ExportMix) {
+      if (item.generation != scoreGeneration || item.requestedScore != arrangement.score) {
+        incoming.reset();
+        fileNotice = "The score changed. Choose Save or Export again for the current score.";
+        return;
+      }
+    } else if (item.generation != trackGeneration || !fileReady()) {
+      fileNotice = status = "The source changed. Choose a file again for this recording.";
+      return;
+    }
+    if (item.kind == Pending::Reference) return startMatchAnalysis(item.path);
+
+    // The picker only confirmed the path it returned, not a different file
+    // that happens to have the extension we are about to append.
+    const char* suffix = item.kind == Pending::SaveScore ? ".mmusic" :
+                         item.kind == Pending::ExportSvg ? ".svg" : ".wav";
+    const auto path = withExtension(item.path, suffix);
+    if (incoming && app::sameFile(incoming->path, path)) {
+      incoming.reset();
+      fileNotice = "The new score is at that location. Save your draft to a different file first.";
+      return;
+    }
+    if (!confirmed && path != item.path) {
+      std::error_code ec;
+      if (std::filesystem::exists(path, ec) || ec) {
+        item.path = path;
+        overwrite = std::move(item);
+        return;
+      }
+    }
+    if (item.kind == Pending::SaveScore) {
+      if (!app::music::saveArrangement(arrangement.score, path)) {
+        incoming.reset();
+        fileNotice = "Could not save this score. Choose a writable file.";
+        return;
+      }
+      arrangement.saved = arrangement.score;
+      arrangement.message = "Saved " + baseName(path);
+      acceptScore();
+    } else if (busy()) {
+      fileNotice = "Finish the current job, then choose Export again.";
+    } else if (item.kind == Pending::ExportMix) startMix(path);
+    else if (item.kind == Pending::ExportSvg) exportSvg(path);
+    else if (item.kind == Pending::ExportWav) startExport(path, item.range);
+  }
+
+  void filePrompts() {
+    if (!dialogOpen && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+      if (overwrite) ImGui::OpenPopup("Replace existing file?");
+      else if (incoming) ImGui::OpenPopup("Open another score?");
+    }
+    const float width = std::min(490.f * app::ui::unit(), .93f * ImGui::GetIO().DisplaySize.x);
+    ImGui::SetNextWindowSize({width,0});
+    if (ImGui::BeginPopupModal("Replace existing file?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+      if (overwrite) {
+        ImGui::TextWrapped("Adding the file extension would replace this file:");
+        ImGui::TextWrapped("%s", overwrite->path.c_str());
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+          incoming.reset();
+          overwrite.reset();
+          ImGui::CloseCurrentPopup();
+        }
+        app::ui::sameLineIfFits(app::ui::buttonWidth("Replace file"));
+        if (ImGui::Button("Replace file") && overwrite) {
+          auto choice = std::move(*overwrite);
+          overwrite.reset();
+          ImGui::CloseCurrentPopup();
+          applyChoice(std::move(choice), true);
+        }
+      } else ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+    ImGui::SetNextWindowSize({width,0});
+    if (ImGui::BeginPopupModal("Open another score?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+      if (incoming) {
+        ImGui::TextWrapped("Save your changes before opening %s?", baseName(incoming->path).c_str());
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+          incoming.reset();
+          ImGui::CloseCurrentPopup();
+        }
+        app::ui::sameLineIfFits(app::ui::buttonWidth("Save and open..."));
+        if (ImGui::Button("Save and open...") && incoming) {
+          ImGui::CloseCurrentPopup();
+          openFileDialog(Pending::SaveScore);
+        }
+        app::ui::sameLineIfFits(app::ui::buttonWidth("Discard and open"));
+        if (ImGui::Button("Discard and open") && incoming) {
+          acceptScore();
+          ImGui::CloseCurrentPopup();
+        }
+      } else ImGui::CloseCurrentPopup();
+      ImGui::EndPopup();
+    }
+    if (!fileNotice.empty()) {
+      if (ImGui::Button("Dismiss")) fileNotice.clear();
+      app::ui::sameLineIfFits(200.f * app::ui::unit());
+      ImGui::TextWrapped("%s",fileNotice.c_str());
+    }
+  }
+
+  void drawArrangement() {
+    using Action = app::music::ArrangePanel::Action;
+    int playing = -1;
+    const bool preview = e().previewing.load();
+    if (preview && playingBeats) {
+      SDL_LockAudioStream(play);
+      if (e().previewing.load() && e().toneFrames() > 0) {
+        playing = playingFirstTick + static_cast<int>(e().tonePos * (2*playingBeats) / e().toneFrames());
+        if (!e().stopFrames) e().repeatTone = arrangement.repeat;
+      }
+      SDL_UnlockAudioStream(play);
+    }
+    if (mic) {
+      ImGui::TextColored(app::ui::accent,"Microphone active");
+      app::ui::sameLineIfFits(app::ui::buttonWidth("Disconnect"));
+      if (ImGui::Button("Disconnect")) returnToFile();
+    } else if (fileReady() && e().playing.load()) {
+      if (ImGui::Button("Pause recording")) e().playing.store(false);
+      app::ui::sameLineIfFits(app::ui::buttonWidth("Recording resumes after the mix."));
+      app::ui::caption("Recording resumes after the mix.");
+    }
+    static const SDL_DialogFileFilter wav[] = {{"WAV audio", "wav"}};
+    const bool rendering = job && job->kind==Job::Arrange;
+    const bool repeat = arrangement.repeat;
+    const auto action = arrangement.draw(rendering, preview, playing, rendering ? job->renderProgress.load() : 0);
+    if (playing>=0 && repeat!=arrangement.repeat) {
+      SDL_LockAudioStream(play);
+      if (!e().stopFrames) e().repeatTone=arrangement.repeat;
+      SDL_UnlockAudioStream(play);
+    }
+    switch (action) {
+      case Action::Play: startMix(); break;
+      case Action::Stop:
+        if (rendering) job->cancelled.store(true);
+        stopPreview();
+        break;
+      case Action::Save: openFileDialog(Pending::SaveScore); break;
+      case Action::Open: openFileDialog(Pending::OpenScore); break;
+      case Action::Export: showDialog(Pending::ExportMix,wav); break;
+      case Action::Listen: startMix({},true); break;
+      case Action::None: break;
+    }
+  }
 
   void frame(double dt) {
-    std::vector<std::pair<Pending, std::string>> todo;
+    std::vector<Choice> todo;
     {
-      std::lock_guard<std::mutex> lock(pendingMu);
-      todo.swap(pending);
+      std::lock_guard<std::mutex> lock(choices->mutex);
+      todo.swap(choices->ready);
     }
-    for (const auto& item : todo) {
-      if (item.first == Pending::Open) loadPath(item.second);
-      if (item.first == Pending::Reference) startMatchAnalysis(item.second);
-      if (item.first == Pending::ExportSvg) exportSvg(item.second);
-      if (item.first == Pending::ExportWav) startExport(item.second);
-      if (item.first == Pending::ReferenceSuite && !referenceDemo.busy() && referenceDemo.open(item.second)) selectReference(0);
+    for (auto& item : todo) {
+      dialogOpen = false;
+      applyChoice(std::move(item));
     }
     pollJob();
     referenceDemo.poll();
     if (paramsDirty) publish();
     pumpAudio(dt);
     const ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false) && e().trackFrames > 0 &&
-        e().mode.load() == kFile)
-      setPlaying(!e().playing.load());
+    if (io.KeyCtrl && (!io.WantTextInput || help.visible) && !io.KeyAlt && !io.KeySuper) {
+      if (ImGui::IsKeyPressed(ImGuiKey_Equal) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd))
+        textZoom = std::min(150,textZoom+10);
+      if (ImGui::IsKeyPressed(ImGuiKey_Minus) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract))
+        textZoom = std::max(90,textZoom-10);
+      if (ImGui::IsKeyPressed(ImGuiKey_0)) textZoom = 100;
+    }
+    ImGui::GetStyle().FontScaleMain = textZoom * .01f;
+    const bool popup=ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup);
+    const bool choosingFile = incoming || overwrite || dialogOpen;
+    if (!popup && !confirmClose && !choosingFile && ImGui::IsKeyPressed(ImGuiKey_F1,false)) help.open(currentHelp());
+    if (!help.requested && !confirmClose && !choosingFile) {
+      fileKeys();
+      playbackKeys();
+    }
 
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(io.DisplaySize);
     ImGui::Begin("mmathEn", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
     drawHeader();
+    if (confirmClose) help.requested=false;
+    help.draw(textZoom);
+    if (help.goToTopic) {
+      const auto panel=std::find(panelHelp.begin(),panelHelp.end(),help.selected);
+      if (panel!=panelHelp.end() || help.selected==app::help::Playback) {
+        selectView(0);
+        showStart=false;
+        if (panel!=panelHelp.end()) {
+          activePanel=static_cast<int>(panel-panelHelp.begin());
+          selectPanel=true;
+        }
+      } else if (help.selected==app::help::Tuning || help.selected==app::help::Instruments) {
+        selectView(1);
+      } else {
+        selectView(3);
+      }
+    }
+    filePrompts();
+    if (confirmClose) {
+      ImGui::OpenPopup("Unsaved arrangement");
+      confirmClose = false;
+    }
+    if (ImGui::BeginPopupModal("Unsaved arrangement",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+      ImGui::TextUnformatted("Your score has unsaved changes.");
+      if (ImGui::Button("Return to score") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        arrangeView = true;
+        referenceView = tunerView = false;
+        paramsDirty = true;
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::SameLine();
+      if (ImGui::Button("Discard and close")) discardAndQuit = true;
+      ImGui::EndPopup();
+    }
+    if (arrangeView) {
+      if (ImGui::BeginChild("arrangement")) drawArrangement();
+      ImGui::EndChild();
+      ImGui::End();
+      return;
+    }
     if (referenceView) {
-      drawReferenceDemo();
+      if (ImGui::BeginChild("reference")) drawReferenceDemo();
+      ImGui::EndChild();
+      ImGui::End();
+      return;
+    }
+    if (atStart()) {
+      drawStart();
       ImGui::End();
       return;
     }
@@ -2558,55 +3574,84 @@ struct App {
     if (tunerView) {
       const auto previousRange=tunerPanel.pitchRange();
       tunerPanel.microphone = e().mode.load() == kMic;
+      tunerPanel.music.previewing = e().previewing.load();
       tunerPanel.refined = streamingTuner.refined;
       tunerPanel.draw(tune, tuneLevelDb, e().mode.load() == kMic || (e().mode.load() == kFile && e().playing.load()));
       if(previousRange!=tunerPanel.pitchRange()) {
         hist.assign(app::precisionHistorySize(rate,tunerPanel.pitchRange()),0);
         histPos=0; resetTuner();
       }
+      if (tunerPanel.music.stopRequested) {
+        SDL_LockAudioStream(play);
+        e().stopTone();
+        SDL_UnlockAudioStream(play);
+        tunerPanel.music.stopRequested = false;
+      }
       if(!tunerPanel.music.audition.empty()) {
-        const auto w=app::music::referenceTones(tunerPanel.music.audition,tunerPanel.a4);
+        previewNotes(tunerPanel.music.audition, tunerPanel.music.arpeggiate, tunerPanel.music.strum);
         tunerPanel.music.audition.clear();
-        if(w.frames) loadWav(w,"Music math: generated reference tones");
+        tunerPanel.music.arpeggiate = false;
+        tunerPanel.music.strum = false;
       }
       ImGui::End();
       return;
     }
 
-    const float statusH = ImGui::GetFrameHeightWithSpacing();
-    const float leftW = std::min(530.0f * app::ui::unit(), ImGui::GetContentRegionAvail().x * 0.42f);
-    const float bodyH = ImGui::GetContentRegionAvail().y - statusH;
-    ImGui::BeginChild("left", ImVec2(leftW, bodyH));
-    const float meterW = 46.0f * app::ui::unit();
-    ImGui::BeginChild("tabs", ImVec2(leftW - meterW - ImGui::GetStyle().ItemSpacing.x, 0.0f));
-    if (ImGui::BeginTabBar("panels")) {
-      auto tab = [&](const char* name, int idx) {
-        return ImGui::BeginTabItem(name, nullptr, forceTab == idx ? ImGuiTabItemFlags_SetSelected : 0);
-      };
-      const float w = ImGui::GetContentRegionAvail().x;
-      if (tab("EQ", 0)) {
-        panelEq(w);
-        ImGui::EndTabItem();
+    const auto& style = ImGui::GetStyle();
+    const float u = app::ui::unit();
+    const ImVec2 available = ImGui::GetContentRegionAvail();
+    char info[160];
+    std::snprintf(info, sizeof info, "%.0f Hz, Hann %zu (%.2f Hz bins), hop %zu (%.0f frames/s)", rate,
+                  frameSize, rate / static_cast<double>(frameSize), hop, rate / static_cast<double>(hop));
+    const bool splitStatus = ImGui::CalcTextSize(status.c_str()).x + ImGui::CalcTextSize("  |  ").x +
+                             ImGui::CalcTextSize(info).x > available.x;
+    const std::string footer = status + (splitStatus ? "\n" : "  |  ") + info;
+    const float statusH = ImGui::CalcTextSize(footer.c_str(), nullptr, false, available.x).y + style.ItemSpacing.y;
+
+    // Reserve space for all tab names. Shrink their padding before moving plots below the controls.
+    static constexpr const char* tabs[] = {"EQ", "Dynamics", "Pitch/Time", "Repair", "Settings"};
+    const int count = IM_ARRAYSIZE(tabs);
+    float labelsW = (count - 1) * style.ItemInnerSpacing.x;
+    for (const char* name : tabs) labelsW += ImGui::CalcTextSize(name).x + 1.0f;
+    const float meterW = std::max(46.0f * u, ImGui::CalcTextSize("dBFS").x + 4.0f);
+    const float minLeft = meterW + style.ItemSpacing.x +
+                          std::max(300.0f * u + style.ScrollbarSize, labelsW + count * style.ItemInnerSpacing.x);
+    const bool stacked = available.x < minLeft + style.ItemSpacing.x + 290.0f * u;
+    const float leftW = stacked ? available.x : std::max(minLeft, std::min(530.0f * u, available.x * 0.42f));
+    const float bodyH = std::max(235.0f * u, available.y - statusH);
+    ImGui::BeginChild("left", ImVec2(leftW, stacked ? std::max(310.0f * u, bodyH * 0.48f) : bodyH));
+    ImGui::BeginChild("tabs", ImVec2(leftW - meterW - style.ItemSpacing.x, 0.0f));
+    const float tabPad = (ImGui::GetContentRegionAvail().x - labelsW) / (2.0f * count);
+    if (tabPad < 1.0f) {
+      ImGui::SetNextItemWidth(-1.0f);
+      ImGui::Combo("##panel", &activePanel, tabs, count);
+      selectPanel = true;
+    } else {
+      ImGui::PushStyleVarX(ImGuiStyleVar_FramePadding, std::min(std::floor(tabPad), style.FramePadding.x));
+      if (ImGui::BeginTabBar("panels")) {
+        const int requested = selectPanel ? activePanel : -1;
+        for (int i = 0; i < count; ++i) {
+          if (ImGui::BeginTabItem(tabs[i], nullptr, requested == i ? ImGuiTabItemFlags_SetSelected : 0)) {
+            activePanel = i;
+            ImGui::EndTabItem();
+          }
+        }
+        ImGui::EndTabBar();
+        selectPanel = false;
       }
-      if (tab("Dynamics", 1)) {
-        panelDynamics();
-        ImGui::EndTabItem();
-      }
-      if (tab("Pitch/Time", 2)) {
-        panelTransform();
-        ImGui::EndTabItem();
-      }
-      if (tab("Repair", 4)) {
-        panelRepair();
-        ImGui::EndTabItem();
-      }
-      if (tab("Settings", 3)) {
-        panelSettings();
-        ImGui::EndTabItem();
-      }
-      ImGui::EndTabBar();
+      ImGui::PopStyleVar();
     }
-    forceTab = -1;
+    // Scroll each panel independently so navigation stays reachable.
+    if (ImGui::BeginChild(tabs[activePanel])) {
+      switch (activePanel) {
+        case 0: panelEq(ImGui::GetContentRegionAvail().x); break;
+        case 1: panelDynamics(); break;
+        case 2: panelTransform(); break;
+        case 3: panelRepair(); break;
+        case 4: panelSettings(); break;
+      }
+    }
+    ImGui::EndChild();
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("meters", ImVec2(meterW, 0.0f));
@@ -2615,72 +3660,155 @@ struct App {
                meterPeakDb, -60.0, 0.0, now() < clipLightUntil);
     ImGui::EndChild();
     ImGui::EndChild();
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
 
-    ImGui::BeginChild("right", ImVec2(0.0f, bodyH));
+    ImGui::BeginChild("right", ImVec2(0.0f, stacked ? std::max(400.0f * u, bodyH * 0.52f) : bodyH));
     drawLoudness();
     const float w = ImGui::GetContentRegionAvail().x;
     const float gapY = ImGui::GetStyle().ItemSpacing.y;
     float avail = ImGui::GetContentRegionAvail().y;
     if (e().mode.load() == kFile && overview) {
-      drawOverview(ImVec2(w, 72.0f));
-      avail -= 72.0f + gapY;
+      const float overviewH = std::max(72.0f, 5.5f * ImGui::GetTextLineHeight());
+      drawOverview(ImVec2(w, overviewH));
+      avail -= overviewH + gapY;
     }
-    drawBars(ImVec2(w, std::max(80.0f, avail * 0.38f - gapY)));
-    drawSpectrum(ImVec2(w, std::max(60.0f, avail * 0.32f - gapY)), dt);
-    drawSpectrogram(ImVec2(w, std::max(60.0f, ImGui::GetContentRegionAvail().y)));
+    drawBars(ImVec2(w, std::max(100.0f * u, avail * 0.38f - gapY)));
+    drawSpectrum(ImVec2(w, std::max(80.0f * u, avail * 0.32f - gapY)), dt);
+    drawSpectrogram(ImVec2(w, std::max(80.0f * u, ImGui::GetContentRegionAvail().y)));
     ImGui::EndChild();
 
-    char info[160];
-    std::snprintf(info, sizeof info, "  |  %.0f Hz, Hann %zu (%.2f Hz bins), hop %zu (%.0f frames/s)", rate,
-                  frameSize, rate / static_cast<double>(frameSize), hop, rate / static_cast<double>(hop));
-    ImGui::TextDisabled("%s%s", status.c_str(), info);
+    app::ui::caption(footer.c_str());
     ImGui::End();
   }
 };
+
+void printUsage() {
+  std::puts(R"(MMathEn desktop
+Usage
+  mmathen [recording.wav] [options]
+  mmathen [--arrange | --symphony] [score.mmusic] [--export mix.wav]
+  mmathen --reference-demo reference-suite.tsv [--reference-track N]
+
+Press F1 in the app for searchable help. Drop a WAV or score on the window to open it.
+  --arrange      Open the four-part starter score or a supplied .mmusic file
+  --symphony     Start with Northwind, a 20-part orchestral score
+  --mic          Use the microphone for analysis or tuning
+  --mute         Start with listening muted
+  --calibration  Show device calibration in Music & tuner
+  -h, --help     Print this guide and exit
+
+Instruments
+  --tuner  --piano  --orchestra  --guitar  --bass  --ukulele  --violin
+  --viola  --cello  --mandolin  --mandola  --double-bass
+
+Recording controls
+  --tab eq|dyn|fx|repair|set        --eqmode graphic|parametric|match
+  --preset N    Graphic preset 0 to 5     --seek SECONDS
+  --comp        Enable compressor          --truepeak    Enable true-peak limiting
+  --flat        Disable EQ, compressor and limiter
+  --shift SEMITONES   --tempo PERCENT    --method psola|pv|pghi|hybrid
+  --match reference.wav    --normalize    --linear
+
+Rendering
+  --export FILE.wav          Write a 24-bit stereo WAV
+  --export-range FROM TO     Export seconds FROM to TO of a recording
+  --capture FILE.png         Save a screenshot and FILE.png.txt, then exit
+  --seconds S                Wait S seconds for capture after processing
+  Use --capture for an unattended export. Without a source, Analyzer captures use the demo.
+  Choose separate paths for sources, exports, screenshots and their text reports.
+  Recording effects apply to WAV recordings only. --mic cannot be combined with a file.
+
+Examples
+  mmathen --piano
+  mmathen --mandolin --mic
+  mmathen --symphony --export Northwind.wav --capture score.png
+  mmathen take.wav --export clip.wav --export-range 2 7 --capture clip.png)");
+}
 
 }  // namespace
 
 int main(int argc, char* argv[]) {
   std::string capturePath, openPath, matchPath, exportPath, referencePath;
   int referenceTrack = 0, instrumentArg=0;
+  bool referenceTrackSet = false;
+  bool arrangeArg=false, symphonyArg=false;
   double captureSeconds = 3.0, seekAt = -1.0;
+  std::optional<std::pair<double, double>> exportSeconds;
   bool mute = false, useMic = false, compArg = false, transformArg = false, flatArg = false, truePeakArg = false,
        normalizeArg = false, linearArg = false, tunerArg = false, calibrationArg = false;
   int presetArg = -1, tabArg = -1, eqModeArg = -1, methodArg = -1;
   float shiftArg = 0.0f, tempoArg = 100.0f;
+  const auto invalid=[](const std::string& argument, const char* expected) {
+    std::fprintf(stderr, "MMathEn: %s %s. Run with --help for examples.\n",argument.c_str(),expected);
+    return 1;
+  };
+  const auto number=[](std::string_view text, auto& value) {
+    if (text.starts_with('+')) {
+      text.remove_prefix(1);
+      if (text.starts_with('-')) return false;
+    }
+    const auto end=text.data()+text.size();
+    const auto parsed=std::from_chars(text.data(),end,value);
+    return parsed.ec==std::errc{} && parsed.ptr==end && std::isfinite(value);
+  };
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
-    const bool more = i + 1 < argc;
+    if (a=="-h" || a=="--help") { printUsage(); return 0; }
+    const std::string_view next = i+1<argc ? argv[i+1] : "";
+    const bool more = !next.empty() && !next.starts_with("--") && next!="-h";
+    static constexpr std::string_view arguments[]{"--capture","--reference-demo","--reference-track",
+      "--seconds","--preset","--tab","--eqmode","--seek","--match","--shift","--tempo","--method","--export"};
+    if (!more && std::find(std::begin(arguments),std::end(arguments),a)!=std::end(arguments))
+      return invalid(a,"needs a value");
     if (a == "--capture" && more) {
       capturePath = argv[++i];
     } else if (a == "--reference-demo" && more) {
       referencePath = argv[++i];
     } else if (a == "--reference-track" && more) {
-      referenceTrack = std::atoi(argv[++i]);
+      referenceTrackSet = true;
+      if (!number(argv[++i],referenceTrack) || referenceTrack<0) return invalid(a,"needs a nonnegative track index");
     } else if (a == "--seconds" && more) {
-      captureSeconds = std::atof(argv[++i]);
+      if (!number(argv[++i],captureSeconds) || captureSeconds<0) return invalid(a,"needs a nonnegative time");
     } else if (a == "--preset" && more) {
-      presetArg = std::atoi(argv[++i]);
+      if (!number(argv[++i],presetArg) || presetArg<0 || presetArg>=int(app::kGraphicPresets.size()))
+        return invalid(a,"needs a preset number from 0 to 5");
     } else if (a == "--tab" && more) {
       const std::string t = argv[++i];
-      tabArg = t == "dyn" ? 1 : t == "fx" ? 2 : t == "set" ? 3 : t == "repair" ? 4 : 0;
+      tabArg = t == "dyn" ? 1 : t == "fx" ? 2 : t == "set" ? 4 : t == "repair" ? 3 : t == "eq" ? 0 : -1;
+      if (tabArg<0) return invalid(a,"expects eq, dyn, fx, repair or set");
     } else if (a == "--eqmode" && more) {
       const std::string t = argv[++i];
-      eqModeArg = t == "parametric" ? 1 : t == "match" ? 2 : 0;
+      eqModeArg = t == "parametric" ? 1 : t == "match" ? 2 : t == "graphic" ? 0 : -1;
+      if (eqModeArg<0) return invalid(a,"expects graphic, parametric or match");
     } else if (a == "--seek" && more) {
-      seekAt = std::atof(argv[++i]);
+      if (!number(argv[++i],seekAt) || seekAt<0) return invalid(a,"needs a nonnegative time");
     } else if (a == "--match" && more) {
       matchPath = argv[++i];
     } else if (a == "--shift" && more) {
-      shiftArg = static_cast<float>(std::atof(argv[++i]));
+      if (!number(argv[++i],shiftArg)) return invalid(a,"needs a pitch change in semitones");
       transformArg = true;
     } else if (a == "--tempo" && more) {
-      tempoArg = static_cast<float>(std::atof(argv[++i]));
+      if (!number(argv[++i],tempoArg) || tempoArg<=0) return invalid(a,"needs a positive tempo percentage");
       transformArg = true;
     } else if (a == "--method" && more) {
       const std::string m = argv[++i];
-      methodArg = m == "pv" ? 1 : m == "pghi" ? 2 : m == "hybrid" ? 3 : 0;
+      methodArg = m == "pv" ? 1 : m == "pghi" ? 2 : m == "hybrid" ? 3 : m == "psola" ? 0 : -1;
+      if (methodArg<0) return invalid(a,"expects psola, pv, pghi or hybrid");
+    } else if (a == "--export-range") {
+      if (i + 2 >= argc) {
+        std::fprintf(stderr, "--export-range requires start and end times in seconds.\n");
+        return 1;
+      }
+      const char* from = argv[++i];
+      const char* to = argv[++i];
+      char *fromEnd = nullptr, *toEnd = nullptr;
+      const double first = std::strtod(from, &fromEnd), end = std::strtod(to, &toEnd);
+      if (fromEnd == from || *fromEnd || toEnd == to || *toEnd || !std::isfinite(first) ||
+          !std::isfinite(end) || first < 0.0 || end <= first) {
+        std::fprintf(stderr, "Expected a nonnegative start time and a later end time.\n");
+        return 1;
+      }
+      exportSeconds.emplace(first, end);
     } else if (a == "--export" && more) {
       exportPath = argv[++i];
     } else if (a == "--linear") {
@@ -2693,64 +3821,117 @@ int main(int argc, char* argv[]) {
       flatArg = true;
     } else if (a == "--comp") {
       compArg = true;
+    } else if (a == "--symphony") {
+      arrangeArg = symphonyArg = true;
+    } else if (a == "--arrange") {
+      arrangeArg = true;
     } else if (a == "--mic") {
       useMic = true;
-    } else if (a == "--tuner") {
+    } else if (const int instrument = app::tuner::instrumentForOption(a); instrument >= 0) {
       tunerArg = true;
-    } else if (a == "--piano") {
-      tunerArg = true; instrumentArg=1;
-    } else if (a == "--guitar") {
-      tunerArg = true; instrumentArg=2;
+      instrumentArg = instrument;
     } else if (a == "--calibration") {
-      calibrationArg = true;
+      calibrationArg = tunerArg = true;
     } else if (a == "--mute") {
       mute = true;
     } else {
-      openPath = a;
+      if (a=="--" && i+1<argc && openPath.empty() && i+2==argc) openPath=argv[++i];
+      else if (a.starts_with("-")) return invalid(a,"is not a recognized option");
+      else if (!openPath.empty()) return invalid(a,"is a second input file. Open one file at a time");
+      else openPath=a;
     }
   }
 
-  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "mmathEn", SDL_GetError(), nullptr);
+  if (!SDL_strcasecmp(std::filesystem::path(openPath).extension().string().c_str(),".mmusic")) arrangeArg=true;
+  const bool effects = compArg || truePeakArg || flatArg || presetArg >= 0 || eqModeArg >= 0;
+  const bool offline = exportSeconds || transformArg || !matchPath.empty() || normalizeArg || linearArg;
+  if (referenceTrackSet && referencePath.empty())
+    return invalid("--reference-track", "requires --reference-demo FILE");
+  if (useMic && (!openPath.empty() || !referencePath.empty() || !exportPath.empty() || offline || seekAt >= 0))
+    return invalid("--mic", "cannot be combined with an input file, export or offline recording commands");
+  if (!referencePath.empty() && (!openPath.empty() || tunerArg || effects || offline || !exportPath.empty() ||
+                                 tabArg >= 0 || methodArg >= 0))
+    return invalid("--reference-demo", "requires a single suite without recording or instrument options");
+  if (arrangeArg && (offline || effects || useMic || !referencePath.empty() || methodArg >= 0 ||
+                     tabArg >= 0 || seekAt >= 0 || tunerArg || (!openPath.empty() &&
+                     SDL_strcasecmp(std::filesystem::path(openPath).extension().string().c_str(),".mmusic")))) {
+    return invalid("--arrange", "accepts a .mmusic score and --export, without recording or instrument options");
+  }
+  if (flatArg && (compArg || truePeakArg || presetArg > 0 || linearArg || !matchPath.empty()))
+    return invalid("--flat", "disables processing. Remove the conflicting effects");
+  if (presetArg >= 0 && (eqModeArg > 0 || !matchPath.empty()))
+    return invalid("--preset", "requires Graphic EQ without --match");
+  if (exportSeconds && exportPath.empty()) {
+    std::fprintf(stderr, "--export-range also needs --export FILE.\n");
     return 1;
   }
+  if (!exportPath.empty()) exportPath = withExtension(std::move(exportPath), ".wav");
+  const std::string reportPath = capturePath.empty() ? "" : capturePath + ".txt";
+  const std::string* outputs[]{&exportPath, &capturePath, &reportPath};
+  for (const auto* output : outputs) {
+    if (output->empty()) continue;
+    for (const auto* input : {&openPath, &matchPath, &referencePath}) {
+      if (app::sameFile(*input, *output))
+        return invalid(*output, "would replace an input. Choose separate paths");
+    }
+  }
+  if (app::sameFile(exportPath,capturePath) || app::sameFile(exportPath,reportPath) ||
+      app::sameFile(capturePath,reportPath))
+    return invalid("--capture", "needs separate paths for the export, screenshot and report");
+
+  app::ExportFile imageFile, reportFile;
+  if (!capturePath.empty()) {
+    if (!imageFile.prepare(capturePath)) {
+      std::fprintf(stderr, "Cannot create screenshot at %s\n", capturePath.c_str());
+      return 2;
+    }
+    if (!reportFile.prepare(reportPath)) {
+      std::fprintf(stderr, "Cannot create capture report at %s\n", reportPath.c_str());
+      return 2;
+    }
+  }
+  const auto startupError = [](const char* reason, SDL_Window* parent = nullptr) {
+    const std::string message = reason;
+    std::fprintf(stderr, "MMathEn: %s\n", message.c_str());
+#ifdef __linux__
+    // Opening a second X11 connection for a dialog also fails without a display.
+    if (SDL_WasInit(SDL_INIT_VIDEO))
+#endif
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MMathEn", message.c_str(), parent);
+    SDL_Quit();
+    return 1;
+  };
+  SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "Music");
+  if (!SDL_Init(SDL_INIT_VIDEO)) return startupError(SDL_GetError());
+  if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return startupError(SDL_GetError());
   const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
   const float s = scale > 0.0f ? scale : 1.0f;
   auto appPtr = std::make_unique<App>();
   App& a = *appPtr;
   a.tunerView = tunerArg;
-  a.tunerPanel.instrument=instrumentArg;
+  a.tunerPanel.selectInstrument(instrumentArg);
   a.tunerPanel.showCalibration = calibrationArg;
   a.window = SDL_CreateWindow("MMathEn: music, piano, tuning & sound", static_cast<int>(1500 * s),
                               static_cast<int>(900 * s), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-  if (!a.window) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "mmathEn", SDL_GetError(), nullptr);
-    return 1;
-  }
+  if (!a.window) return startupError(SDL_GetError());
   a.renderer = SDL_CreateRenderer(a.window, nullptr);
-  if (!a.renderer) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "mmathEn", SDL_GetError(), a.window);
-    return 1;
-  }
+  if (!a.renderer) return startupError(SDL_GetError(), a.window);
   SDL_SetRenderVSync(a.renderer, 1);
   a.gramTex = SDL_CreateTexture(a.renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, App::kGramW,
                                 App::kGramH);
   if (a.gramTex) SDL_SetTextureScaleMode(a.gramTex, SDL_SCALEMODE_LINEAR);
 
   auto ring = SpscRing::create(std::size_t{1} << 17);
-  if (!ring.ok()) return 1;
+  if (!ring.ok()) return startupError("Could not create the audio buffer.", a.window);
   a.e().ring = std::move(ring).value();
-  if (!a.e().buildProcessors(48000.0)) return 1;
+  if (!a.e().buildProcessors(48000.0)) return startupError("Could not initialize audio processing.", a.window);
   a.resetParametric();
   const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, 48000};
   a.play = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, app::playCallback, a.engine.get());
-  if (!a.play) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "mmathEn: no audio output", SDL_GetError(), a.window);
-    return 1;
-  }
+  if (!a.play) return startupError(SDL_GetError(), a.window);
   a.output.muted = mute;
-  if (!a.output.apply(a.play)) return 1;
-  SDL_ResumeAudioStreamDevice(a.play);
+  if (!a.output.apply(a.play) || !SDL_ResumeAudioStreamDevice(a.play))
+    return startupError(SDL_GetError(), a.window);
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
@@ -2759,26 +3940,24 @@ int main(int argc, char* argv[]) {
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
   const std::filesystem::path systemFont("C:/Windows/Fonts/segoeui.ttf");
   if (std::filesystem::exists(systemFont)) io.Fonts->AddFontFromFileTTF(systemFont.string().c_str(), 16);
-  else io.Fonts->AddFontDefault();
+  else io.Fonts->AddFontDefaultVector();
   app::ui::theme(s);
   ImGui_ImplSDL3_InitForSDLRenderer(a.window, a.renderer);
   ImGui_ImplSDLRenderer3_Init(a.renderer);
 
   a.setSourceRate(48000.0);
-  if (presetArg >= 0) {
-    a.preset = presetArg;
-    a.applyPreset = true;
-  }
-  if (tabArg >= 0) a.forceTab = tabArg;
-  if (eqModeArg >= 0) a.eqMode = static_cast<EqMode>(eqModeArg);
+  if (presetArg >= 0)
+    a.eq.gains = app::kGraphicPresets[std::min(static_cast<std::size_t>(presetArg), app::kGraphicPresets.size() - 1)];
+  if (tabArg >= 0) a.activePanel = tabArg;
+  if (eqModeArg >= 0) a.eq.mode = static_cast<EqMode>(eqModeArg);
   if (eqModeArg == 1) {  // a visible parametric example for captures
-    a.pbands[0].on = true;
-    a.pbands[0].freq = 60.0f;
-    a.pbands[1].gain = 4.0f;
-    a.pbands[2].gain = -6.0f;
-    a.pbands[2].q = 2.0f;
-    a.pbands[3].gain = 3.0f;
-    a.pbands[4].gain = 5.0f;
+    a.eq.pbands[0].on = true;
+    a.eq.pbands[0].freq = 60.0f;
+    a.eq.pbands[1].gain = 4.0f;
+    a.eq.pbands[2].gain = -6.0f;
+    a.eq.pbands[2].q = 2.0f;
+    a.eq.pbands[3].gain = 3.0f;
+    a.eq.pbands[4].gain = 5.0f;
   }
   if (compArg) {
     a.compOn = true;
@@ -2786,7 +3965,7 @@ int main(int argc, char* argv[]) {
     a.comp.ratio = 6.0;
   }
   if (flatArg) {  // every stage off: an export must equal its source
-    a.eqOn = false;
+    a.eq.on = false;
     a.compOn = false;
     a.limOn = false;
   }
@@ -2799,7 +3978,21 @@ int main(int argc, char* argv[]) {
   if (methodArg >= 0) a.method = methodArg;
   a.shiftSemis = shiftArg;
   a.tempoPct = tempoArg;
-  if (!referencePath.empty()) {
+  if (arrangeArg) {
+    a.arrangeView = true;
+    if (symphonyArg) a.arrangement.saved=a.arrangement.score=app::music::symphony();
+    if (!openPath.empty()) {
+      const auto score=app::music::openArrangement(openPath);
+      if (score) a.arrangement.saved=a.arrangement.score=*score;
+      else {
+        a.arrangement.message="Cannot open this score. Showing the example.";
+        a.lastJobFailed=true;
+        std::fprintf(stderr,"Cannot open %s\n", openPath.c_str());
+      }
+    }
+    if (!exportPath.empty() && !a.lastJobFailed) a.startMix(exportPath);
+    exportPath.clear();
+  } else if (!referencePath.empty()) {
     a.referenceView = true;
     a.paramsDirty = true;
     if (a.referenceDemo.open(referencePath)) a.selectReference(referenceTrack);
@@ -2811,8 +4004,7 @@ int main(int argc, char* argv[]) {
   } else if (!capturePath.empty()) {
     a.loadDemo();
   }
-  if (!matchPath.empty()) a.startMatchAnalysis(matchPath);
-  bool transformPending = transformArg && !a.original.empty();
+  const auto pending = [&] { return transformArg || !matchPath.empty() || !exportPath.empty(); };
 
   double start = a.now(), last = start;
   bool seekDone = false, running = true;
@@ -2827,28 +4019,53 @@ int main(int argc, char* argv[]) {
       if (ev.type == SDL_EVENT_DROP_FILE && ev.drop.data) a.loadPath(ev.drop.data);
       if ((ev.type == SDL_EVENT_AUDIO_DEVICE_ADDED || ev.type == SDL_EVENT_AUDIO_DEVICE_REMOVED ||
            ev.type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED) && ev.adevice.recording) {
-        a.tunerPanel.calibration.reset();
-        a.resetTuner();
+        a.recordingDeviceChanged(ev.adevice);
       }
     }
+    if (!running && capturePath.empty() && a.arrangement.score != a.arrangement.saved) {
+      running = true;
+      a.confirmClose = !a.incoming && !a.overwrite && !a.dialogOpen;
+      if (SDL_GetWindowFlags(a.window) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(a.window);
+    }
+    if (!running) break;
     if (SDL_GetWindowFlags(a.window) & SDL_WINDOW_MINIMIZED) {
       SDL_Delay(10);
+      a.pollJob();
       a.pumpAudio(0.01);
       continue;
     }
-    if (transformPending && !a.busy()) {
-      a.startTransform();
-      transformPending = false;
-    }
-    // Export after any transform, once the engine has the current settings.
-    if (!exportPath.empty() && !transformPending && !a.busy() && !a.paramsDirty) {
-      a.startExport(exportPath);
-      exportPath.clear();
+    // Match the rendered audio. Never export an unprocessed fallback after a
+    // requested operation failed, or overwrite its diagnostic with success.
+    if (pending() && !a.busy()) {
+      if (!a.fileReady() || a.lastJobFailed) {
+        a.lastJobFailed = true;
+        transformArg = false;
+        matchPath.clear();
+        exportPath.clear();
+      } else if (transformArg) {
+        a.startTransform();
+        transformArg = false;
+      } else if (!matchPath.empty()) {
+        a.startMatchAnalysis(matchPath);
+        matchPath.clear();
+      } else if (!a.paramsDirty) {
+        if (!exportSeconds) {
+          a.startExport(exportPath);
+        } else if (exportSeconds->second > a.trackSeconds) {
+          a.status = "Export range extends past the end of the recording.";
+          a.lastJobFailed = true;
+        } else {
+          const auto frameAt = [&](double sec) { return static_cast<std::size_t>(std::llround(sec * a.fileRate)); };
+          a.startExport(exportPath, App::ExportRange{frameAt(exportSeconds->first), frameAt(exportSeconds->second)});
+        }
+        exportPath.clear();
+      }
     }
     const double t = a.now();
     const double dt = std::clamp(t - last, 0.0, 0.1);
     last = t;
-    if (!seekDone && seekAt >= 0.0 && t - start >= 1.0) {
+    if (!seekDone && seekAt >= 0.0 && !a.busy() && !pending() &&
+        t - start >= std::min(1.0, captureSeconds * 0.5)) {
       a.seek(seekAt);
       seekDone = true;
     }
@@ -2858,19 +4075,32 @@ int main(int argc, char* argv[]) {
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     a.frame(dt);
+    if (a.discardAndQuit) running = false;
     ImGui::Render();
     SDL_SetRenderScale(a.renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
     SDL_SetRenderDrawColor(a.renderer, 10, 9, 20, 255);
     SDL_RenderClear(a.renderer);
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), a.renderer);
 
-    if (!capturePath.empty() && !transformPending && exportPath.empty() && !a.busy() && !a.referenceDemo.busy() && t - start >= captureSeconds) {
+    if (!capturePath.empty() && !pending() && !a.busy() && !a.referenceDemo.busy() && t - start >= captureSeconds) {
       SDL_Surface* shot = SDL_RenderReadPixels(a.renderer, nullptr);
-      const bool saved = shot && SDL_SavePNG(shot, capturePath.c_str());
+      SDL_IOStream* png = shot ? SDL_IOFromFile(imageFile.path().c_str(), "wb") : nullptr;
+      bool saved = png && SDL_SavePNG_IO(shot, png, false) && SDL_FlushIO(png);
+      if (png && !SDL_CloseIO(png)) saved = false;
       if (shot) SDL_DestroySurface(shot);
       const int sections = static_cast<int>(a.designSections().size());
-      if (SDL_IOStream* f = SDL_IOFromFile((capturePath + ".txt").c_str(), "w")) {
-        SDL_IOprintf(f,
+      bool reported = false;
+      if (SDL_IOStream* f = SDL_IOFromFile(reportFile.path().c_str(), "wb")) {
+        reported = true;
+        const auto report = [&](const char* format, auto... args) {
+          if (!reported) return;
+          char* line = nullptr;
+          const int length = SDL_asprintf(&line, format, args...);
+          reported = length > 0 && SDL_WriteIO(f, line, static_cast<std::size_t>(length)) ==
+                                    static_cast<std::size_t>(length);
+          SDL_free(line);
+        };
+        report(
                      "saved=%d\nstatus=%s\nrate=%.0f\ntrackSeconds=%.3f\nanalysisFrames=%llu\n"
                      "position=%llu\nclips=%llu\neqSections=%d\neqMaxDb=%.3f\ncompGrDb=%.2f\n"
                      "limGrDb=%.2f\nrmsDb=%.2f\npeakDb=%.2f\ntuneHz=%.3f\ntuneVoiced=%d\n"
@@ -2885,19 +4115,55 @@ int main(int argc, char* argv[]) {
                      a.loudness ? a.loudness->integratedLufs() : kLoudnessFloor,
                      a.loudness ? a.loudness->momentaryLufs() : kLoudnessFloor,
                      a.loudness ? a.loudness->truePeakDbtp() : kLoudnessFloor);
-        if (a.referenceView) SDL_IOprintf(f, "referenceTrack=%s\nreferenceReady=%d\nreferenceEngine=%s\nreferenceAccuracy=%.15f\nreferenceEligible=%.15f\nreferenceError=%s\n", a.referenceDemo.data.id.c_str(), a.referenceDemo.ready ? 1 : 0, a.referenceDemo.measured.engine.c_str(), a.referenceDemo.result.accuracy(), a.referenceDemo.result.eligible, a.referenceDemo.error.c_str());
-        SDL_IOprintf(f, "outputGain=%.6f\noutputMuted=%d\nsourceMode=%d\ntunerView=%d\n", SDL_GetAudioStreamGain(a.play), a.output.muted ? 1 : 0, a.e().mode.load(), a.tunerView ? 1 : 0);
+        if (a.referenceView) report("referenceTrack=%s\nreferenceReady=%d\nreferenceEngine=%s\nreferenceAccuracy=%.15f\nreferenceEligible=%.15f\nreferenceError=%s\n", a.referenceDemo.data.id.c_str(), a.referenceDemo.ready ? 1 : 0, a.referenceDemo.measured.engine.c_str(), a.referenceDemo.result.accuracy(), a.referenceDemo.result.eligible, a.referenceDemo.error.c_str());
+        report("helpOpen=%d\nhelpTopic=%s\nhelpResults=%d\nwelcome=%d\n",
+            a.help.visible ? 1 : 0,a.help.results.count ? app::help::topics[a.help.selected].title : "",
+            a.help.results.count,a.atStart() ? 1 : 0);
+        report("arrangeView=%d\n",a.arrangeView ? 1 : 0);
+        if (a.arrangeView) report("arrangeStatus=%s\nbpm=%d\nbars=%d\n",
+            a.arrangement.message.c_str(),a.arrangement.score.bpm,a.arrangement.score.bars);
+        if (a.arrangeView) report("tracks=%d\ntrack=%d\ntick=%d\n",
+            a.arrangement.score.tracks(),a.arrangement.track,a.arrangement.tick);
+        if (a.tunerView) {
+          const auto& panel = a.tunerPanel;
+          for (const auto& item : app::music::voices)
+            if (item.voice == panel.performance.voice) report("previewVoice=%s\n",item.name);
+          const auto& reading = panel.last;
+          const auto tuning = panel.strings.tuning;
+          const int stringNumber = reading.string < 0 || tuning < 0 ? 0 :
+              app::tuner::tunings[tuning].strings - reading.string;
+          report("instrument=%s\ntuning=%s\ntargetHz=%.6f\ntargetString=%d\ntargetCents=%.4f\n",
+                       app::tuner::instruments[panel.instrument].name,
+                       tuning < 0 || panel.strings.chromatic ? "Chromatic" : app::tuner::tunings[tuning].name,
+                       reading.targetHz, stringNumber, reading.deviation);
+        }
+        const float gain = SDL_GetAudioStreamGain(a.play);
+        report("outputGain=%.6f\noutputMuted=%d\nsourceMode=%d\ntunerView=%d\n", gain, gain == 0.0f ? 1 : 0, a.e().mode.load(), a.tunerView ? 1 : 0);
+        report("audioDriver=%s\noutputDevice=%s\ninputDevice=%s\ninputFrames=%llu\ninputPeakDb=%.2f\naudioError=%s\n",
+                     SDL_GetCurrentAudioDriver(), App::deviceName(a.play), App::deviceName(a.mic),
+                     static_cast<unsigned long long>(a.inputFrames), a.inputPeakDb, a.audioError.c_str());
         SDL_AudioSpec deviceSpec{};
         if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a.play), &deviceSpec, nullptr))
-          SDL_IOprintf(f, "outputFormat=%u\noutputChannels=%d\noutputRate=%d\n", static_cast<unsigned>(deviceSpec.format), deviceSpec.channels, deviceSpec.freq);
-        SDL_CloseIO(f);
+          report("outputFormat=%u\noutputChannels=%d\noutputRate=%d\n", static_cast<unsigned>(deviceSpec.format), deviceSpec.channels, deviceSpec.freq);
+        if (!SDL_FlushIO(f)) reported = false;
+        if (!SDL_CloseIO(f)) reported = false;
       }
-      rc = saved ? 0 : 2;
+      if (saved && reported) {
+        saved = imageFile.publish();
+        if (saved) reported = reportFile.publish();
+      }
+      if (!saved) std::fprintf(stderr, "Cannot save screenshot at %s\n", capturePath.c_str());
+      if (!reported) std::fprintf(stderr, "Cannot save capture report at %s\n", reportPath.c_str());
+      const bool sourceOk = arrangeArg || (useMic ? a.mic && a.inputFrames && a.now() - a.lastInput <= 1.0 : a.fileReady());
+      if (!saved || !reported) rc = 2;
+      else if (!sourceOk || !a.audioError.empty()) rc = 3;
+      else if (a.lastJobFailed) rc = 4;
       running = false;
     }
     SDL_RenderPresent(a.renderer);
   }
 
+  if (a.job) a.job->cancelled.store(true);
   if (a.referenceDemo.busy()) a.referenceDemo.worker.wait();
   if (a.job && a.job->thread.joinable()) a.job->thread.join();
   a.stopMic();

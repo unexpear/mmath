@@ -1,0 +1,250 @@
+# MMathEn desktop guide
+
+**Press F1** to get help for the view you are using. Type a few words,
+such as `no sound`, `loop bars` or `tremolo`. Use the up and down arrows
+in the search field to browse matches. **Clear** restores the full list.
+Choose a **Go to** button to open the controls, or press **Esc** to return
+to your work. The **A−** and **A+** buttons change text size across the app.
+
+| I want to… | Start here |
+|---|---|
+| Hear music immediately | **Arrange → Orchestra → Play mix** |
+| Write a melody | [Make your first score](#make-your-first-score) |
+| Build up an orchestra | [Add parts and rehearse](#add-parts-and-rehearse) |
+| Save my work or share audio | [Choose the right file](#choose-the-right-file) |
+| Play the piano or tune a string | [Play and tune](#play-and-tune) |
+| Loop, clean up or slow down a WAV | [Work with a recording](#work-with-a-recording) |
+| Learn the controls | [Keyboard shortcuts](#keyboard-shortcuts) |
+| Fix a problem | [Troubleshooting](#troubleshooting) |
+
+Look beside **MMathEn** to change views. On a narrow window the view
+buttons become a menu. Scroll inside the panel you want to move. If you
+lose sight of the controls after zooming, press **Ctrl+0**.
+
+## Make your first score
+
+This exercise creates a two-bar piano part with a cello underneath it.
+It works without a microphone or an existing recording.
+
+1. Open **Arrange**. Save any work in progress, then choose **Blank**.
+   You should see one **Grand piano** track with four empty bars.
+   Set the bar count to **2**. Leave the tempo at 112 BPM.
+2. Choose the first cell in bar 1. Below the grid, enable **Play on click**
+   and set **Step entry** to **Beat**.
+3. On the piano click **C4, E4, G4, E4**. Start at the white key marked
+   C4. E4 is two white keys to its right and G4 is two more. Each click
+   writes a note and moves to the next beat.
+4. Choose **Passage**. Set **First bar** and **Last bar** to 1 and
+   **Copy to bar** to 2. Click **Copy bars**. The second bar now
+   repeats the first.
+5. Choose **Add track** and change the new track's **Sound** to
+   **Cello section**. Set **Step entry** to **Off**. Select the first
+   cell in bar 1, click C4, then **- octave**. Set **Beats** to 8.
+   You should see C3 with a line underneath the following cells.
+6. Click **Play mix** or press **Space**. The piano phrase repeats over
+   one sustained cello note. Press **Space** to stop. Choose **Save**
+   and give the piece a name.
+
+To add a quicker passage, set **Step entry** to **Eighth**. Each click
+moves one cell and gives a fresh empty cell a half-beat note. **Beat**
+moves two cells. **Off** lets you try different pitches in one cell.
+At the end of the piece, increase the bar count to keep writing.
+
+### Read and edit the grid
+
+- Each row is an instrument part. Each bar has four numbered beats.
+  An **&** is the eighth note halfway to the next beat.
+- A dash means no new attack. A line below the dash means the previous
+  note continues. **Beats** sets a maximum duration of half a beat
+  or 1 to 8 whole beats. A new note on the same part ends the hold.
+- **Voicing** turns a single pitch into a chord. **Hear** plays the
+  selected cell alone. **Copy next** copies it one cell to the right.
+  **Clear beat** removes the selected attack.
+- **Touch** shapes the attack. Use **Legato** to join notes,
+  **Staccato** for short notes, **Accent** for emphasis and **Tremolo**
+  for repeated attacks. Try tremolo with **Mandolin A-50**. A long hold
+  alone lets a plucked note fade naturally.
+- **Clear notes** clears every part, including hidden bars, and keeps
+  the instruments and mix settings. **Blank** starts over with one
+  piano track. **Ctrl+Z** restores the previous score.
+
+## Add parts and rehearse
+
+The arranger accepts 1 to 24 tracks and 1 to 64 bars of 4/4 at 48 to
+200 beats per minute. At 48 BPM the longest score lasts 5 minutes and
+20 seconds. The duration beside the tempo updates as you edit.
+
+Select a track by its row or the menu above the grid. **Add track** inserts
+a piano part after it. **Duplicate** copies the notes and mix settings.
+Change **Sound** on the copy to double a melody with a different instrument.
+Use the **Up** and **Down** buttons to reorder parts. The arrow keys
+change the selection without reordering anything.
+
+| Control | What to listen for |
+|---|---|
+| Level and Pan | Lower accompaniment until the melody is clear. Negative pan moves left, positive moves right. |
+| Mute and Solo | Solo one part to check it. Click Solo again to restore the other parts and their mute settings. |
+| Humanize | Small variations in entrances, attack and emphasis. They repeat consistently on export. |
+| Hall | Stereo room reflections. Start low and add more if the parts feel disconnected. |
+
+**Play mix** plays the score as it was when you pressed the button.
+Press it again to hear later edits. If a recording was playing underneath,
+it resumes when the mix ends. Choose **Pause recording** to keep the
+recording paused while the mix continues.
+
+### Repeat or copy a section
+
+1. Open **Passage** and select the first and last bars. Both are included.
+2. To rehearse, enable **Play this range only**, then **Loop** and
+   **Play mix**. Clear the range checkbox to play the entire score again.
+3. To repeat written music, set **Copy to bar** to the first destination
+   bar. Select **Selected track only** for one part, or leave it clear
+   for the whole ensemble. **Copy bars** overwrites destination notes and
+   extends the score if needed. Undo works even when the ranges overlap.
+
+**Go to bar** and the page buttons move around the piece. **Follow**
+keeps the current playback position visible. Moving manually turns it off.
+Reducing the number of bars hides later music. Increase the count to
+bring it back, even after saving and reopening the file.
+
+### Explore the examples
+
+Choose **Example** for the four-part starter. **Orchestra** loads
+*Northwind*, a 20-part score lasting about 55 seconds. Try soloing the
+oboe in bars 1–4, then the mandolin in bars 9–16.
+
+Open **River-Suite.mmusic** for a 24-track piece lasting about 3 minutes
+and 3 seconds. Try bars 17–24 to hear the mandolin and marimba trade
+phrases. In the portable Linux archive, look in the **arrangements**
+folder. Ubuntu and Arch packages place the examples under
+`/usr/share/doc/mmathen/arrangements`. Inside the Flatpak they are under
+`/app/share/doc/mmathen/arrangements`. Save edits in your own Music folder.
+
+## Choose the right file
+
+| Goal | What to use |
+|---|---|
+| Edit the instruments, notes and mix later | **Arrange → Save** writes a `.mmusic` score. |
+| Listen in another player | **Arrange → Export WAV** writes the active bars once in 48 kHz, 24-bit stereo. |
+| Write a processed recording | **Analyzer → Settings → Export WAV (24-bit)** writes the entire recording. |
+| Save a short practice clip | Set A and B, then choose **Analyzer → Settings → Export A-B**. |
+
+Keep both the score and the WAV if you want to edit the music later.
+Open a score with **Open score**, **Arrange → Open** or drag it onto the
+window. Version 1 scores still open. New saves use version 2, so use a
+different filename if you need the original in an older app.
+
+Drop one file at a time. If the current score has unsaved changes, choose
+**Save and open** to save your draft first. **Cancel** keeps you in the
+current score. **Discard and open** switches without saving. If a save
+fails or you cancel the picker, the draft stays open.
+
+If adding the file extension would replace an existing file, check the
+full path before choosing **Replace file**. If you edited the score while
+the picker was open, choose Save or Export again for the current version.
+
+A score export includes mute, solo, pan and levels. It ignores the
+rehearsal range and Loop. An Analyzer export includes the processing
+settings. The listening volume and **Mute sound** never affect either
+export. Choose a new filename to keep the original recording.
+
+## Play and tune
+
+Choose **Music & tuner**. **Instrument** changes the layout and default
+sound. **Sound** lets you try another voice in the same layout.
+
+- **Piano** and **Orchestra** have keyboards. Turn on **Play on click**.
+  Try **Hear chord tones**, **Arpeggio** or **Scale practice**.
+  With **Full orchestra**, choose **Section mix** to adjust strings,
+  woodwinds, brass and percussion. **Reset mix** restores the balance.
+- On a string instrument, click a **Fingerboard** position to set a target.
+  Position 0 is an open string. Blue marks your choice and green shows
+  positions matching the detected pitch. Try **Hear note** or **Hear
+  open strings**. On mandolin and mandola each pair is called a course.
+- To tune, select **Microphone** and check **Device**. Choose your tuning.
+  Play one string at a time, damping the others. **Auto strings** or
+  **Auto courses** follows the nearest open target. **Chromatic** follows
+  the nearest note. Negative cents mean flat, so raise the pitch. Positive
+  cents mean sharp, so lower it. Aim for zero.
+- The microphone feeds analysis without playing live input through your
+  speakers. Choose **Recording** to disconnect it. If a pitch seems
+  consistently offset, check A4 under **Tuning settings**. The arranger
+  uses A4 at 440 Hz.
+
+## Work with a recording
+
+Choose **Open WAV** or **Play demo** on the start screen. The waveform
+beside the time display covers the whole track. Click or drag to seek.
+Press **Space** to pause and resume. **Stop** returns to the start.
+
+**Practice a phrase.** Press **A** at the start and **B** at the end,
+then turn on **Loop**. Use **Shift+J** and **Shift+L** for fine positioning.
+The selected clip includes A and stops just before B. **Clear A-B** removes
+the markers. With Loop enabled and no valid markers the whole file repeats.
+
+**Compare tone.** In **EQ**, try **Graphic** to adjust broad frequency
+ranges. In **Parametric**, drag an enabled point on the spectrum and use
+the wheel over it to change Q. Higher Q narrows the affected range.
+Set up **EQ A** and switch to **EQ B** to make a copy the first time.
+Adjust B and switch between them. **Match** uses a second WAV as a
+tonal reference. In **Dynamics**, lower the compressor threshold to
+reduce loud peaks. Check gain reduction while a loud section plays.
+
+**Slow it down.** In **Pitch/Time**, leave Pitch at zero and set Tempo
+to 75%. Choose **PSOLA** for a solo line or try **Hybrid** for a full mix.
+Press **Render**. **Revert to original** restores the source audio.
+
+**Reduce noise.** Mark noise alone with A and B. In **Repair**, choose
+**Learn noise profile** and then **Apply noise reduction**. For a short
+unwanted sound, Shift-drag a box on the whole-track spectrogram and
+choose **Apply to box**. You can undo and redo one repair. Export a
+copy before rendering a pitch or tempo change or opening another file.
+
+**Reference recordings** compares measured notes or words against
+known labels. It needs an optional prepared collection. Open its
+`reference-suite.tsv` and keep the folder structure intact. Regular WAV
+files open in Analyzer without a reference collection.
+
+## Keyboard shortcuts
+
+| Where | Keys | Action |
+|---|---|---|
+| All views | F1 / Esc | Toggle Help / close Help |
+| Help | Ctrl+F, Up / Down | Focus search, browse results while typing |
+| All views | Ctrl with + or −, Ctrl+0 | Resize text from 90% to 150%, reset to 100% |
+| All views | Ctrl+O | Open a WAV, score or reference suite for the current view |
+| Recording | Space, J / L | Play or pause, seek back or forward 5 seconds |
+| Recording | Shift+J / Shift+L | Seek back or forward 0.1 second |
+| Analyzer or Music & tuner | A / B | Set the start or end marker |
+| Arrange | Space, Ctrl+S | Play or stop the mix, save a score |
+| Arrange | Left / Right, Shift+Left / Right | Move one cell, move one bar |
+| Arrange | Up / Down, Delete or Backspace | Change tracks, clear the selected cell |
+| Arrange | Ctrl+Z / Ctrl+Y | Undo or redo an edit |
+
+Use **Tab** to focus controls and **Enter** to activate a focused button.
+Playback and editing shortcuts give way to text entry and popups. If the
+arrow keys are navigating controls, click a grid cell to resume editing.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| The meters move but I hear nothing | Unmute at the top, raise listening volume and check the system output device. Live microphone analysis is silent. Try the demo. |
+| Play mix is unavailable | Enter a note inside the active bars. Check the passage, track levels, mute and solo. Wait for a render to finish. |
+| A note ends early | Look for another attack on that track. For a sustained line, try a bowed string or wind. Plucks fade naturally. |
+| The tuner stays still | Check microphone permission, choose **Refresh**, select the correct Device and check the level. Try one clear note. |
+| The loop skips my phrase | Put A before B. Move them farther apart or shorten the crossfade in Settings. |
+| Export is unavailable | Open a recording or switch from Microphone to Recording. For a score, use Arrange's own Export WAV. |
+| A save fails | Choose a new file in a writable folder. The app needs room and permission to create a temporary file beside the destination. |
+
+For terminal options run `mmathen --help`. To render the orchestral
+example and leave a picture of the editor, run
+
+```sh
+mmathen --symphony --export Northwind.wav --capture Northwind.png
+```
+
+The capture waits for the render, writes a PNG and a text report, and
+exits. Keep the input, WAV, PNG and its `.png.txt` report at separate
+paths. Use recording effects on a WAV input. Arrange renders its own mix.
+Without **--capture**, the desktop stays open.

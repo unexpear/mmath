@@ -7,6 +7,153 @@
 #include "../app/tuner_calibration.h"
 #include "../app/harmonic_chords.h"
 #include "../app/guitar_chords.h"
+#include "../app/music_explorer.h"
+
+TEST_CASE("Piano detail keyboard contains every playable inversion", "[desktop-tuner][piano]") {
+  using namespace app::music;
+  const auto b7 = voicing(71, 2, 3);
+  REQUIRE(b7 == std::vector<int>{81, 83, 87, 90});
+  CHECK(std::string(interval(b7[2] - 71)) == "Major 10th");
+  CHECK(std::string(interval(b7[3] - 71)) == "Perfect 12th");
+  for (int root = 21; root <= 108; ++root) {
+    for (int quality = 0; quality < static_cast<int>(std::size(qualities)); ++quality) {
+      for (int inversion = 0; inversion < qualities[quality].count; ++inversion) {
+        const auto notes = voicing(root, quality, inversion);
+        const int low = detailKeyboardStart(root, notes);
+        const int high = low + 24;
+        CAPTURE(root, quality, inversion, low, high);
+        CHECK(low >= 21);
+        CHECK(high <= 108);
+        CHECK_FALSE(blackKey(low));
+        CHECK_FALSE(blackKey(high));
+        CHECK(root >= low);
+        CHECK(root <= high);
+        for (int n : notes) {
+          CHECK(n >= low);
+          CHECK(n <= high);
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("Piano preview preserves pitch and duration at the stream rate", "[desktop-tuner][piano]") {
+  using app::music::referenceTones;
+  for (int rate : {8000, 44100, 48000, 96000, 384000}) {
+    const auto tone = referenceTones({69}, 442, rate);
+    REQUIRE(tone.rate.value() == rate);
+    REQUIRE(tone.frames == static_cast<std::size_t>(2 * rate));
+    REQUIRE(tone.samples.size() == tone.frames);
+    int rising = 0;
+    for (std::size_t i = 1; i < tone.samples.size(); ++i)
+      if (tone.samples[i - 1] <= 0 && tone.samples[i] > 0) ++rising;
+    CHECK(rising == 884);
+  }
+  CHECK(referenceTones({69}).rate.value() == 48000);
+  CHECK(referenceTones({108}, 440, 8000).samples.empty());
+  CHECK(referenceTones({69}, 440, 0).samples.empty());
+  CHECK(referenceTones({69}, 440, 384001).samples.empty());
+}
+
+TEST_CASE("Scale practice spells each degree and keeps the full octave on the piano", "[desktop-tuner][piano]") {
+  using namespace app::music;
+  const std::vector<int> intervals[] = {
+    {0,2,4,5,7,9,11,12}, {0,2,3,5,7,8,10,12}, {0,2,3,5,7,8,11,12},
+    {0,2,4,7,9,12}, {0,3,5,7,10,12}, {0,3,5,6,7,10,12},
+    {0,2,3,5,7,9,10,12}, {0,2,4,5,7,9,10,12}
+  };
+  STATIC_REQUIRE(std::size(scales) == std::size(intervals));
+  for (int root = 21; root <= 108; ++root) {
+    for (int i = 0; i < static_cast<int>(std::size(scales)); ++i) {
+      CAPTURE(root, scales[i].name);
+      const auto notes = practiceScale(root,i);
+      auto expected = intervals[i];
+      for (int& n : expected) n += root > 96 ? root - 12 : root;
+      REQUIRE(scaleSequence(notes,false) == expected);
+      std::reverse(expected.begin(), expected.end());
+      CHECK(scaleSequence(notes,true) == expected);
+      for (const auto& n : notes) {
+        CAPTURE(n.name);
+        constexpr int natural[] = {9,11,0,2,4,5,7};
+        REQUIRE(n.name.size() >= 2);
+        REQUIRE(n.name.size() <= 3);
+        REQUIRE(n.name.front() >= 'A');
+        REQUIRE(n.name.front() <= 'G');
+        const int midi = natural[n.name.front()-'A'] + 12 * (n.name.back()-'0'+1);
+        const int shift = n.name[1]=='b' ? -1 : n.name[1]=='#' ? 1 : 0;
+        CHECK(midi + shift == n.midi);
+      }
+    }
+  }
+  CHECK(practiceScale(65,0)[3].name == "Bb4");
+  CHECK(practiceScale(69,2)[6].name == "G#5");
+  const auto blues = practiceScale(60,5);
+  CHECK(blues[3].name == "Gb4");
+  CHECK(std::string(blues[3].degree) == "b5");
+  CHECK(practiceScale(20,0).empty());
+  CHECK(practiceScale(109,0).empty());
+  CHECK(practiceScale(60,-1).empty());
+  CHECK(practiceScale(60,static_cast<int>(std::size(scales))).empty());
+}
+
+TEST_CASE("Eight scale notes play in order with adjustable spacing", "[desktop-tuner][piano]") {
+  using namespace app::music;
+  const auto scale = practiceScale(60,0);
+  constexpr int rate = 48000;
+  for (bool descending : {false,true}) {
+    const auto notes = scaleSequence(scale,descending);
+    REQUIRE(notes.size() == 8);
+    CHECK(referenceTones(notes).samples.empty());
+    for (int ms : {150,400,900}) {
+      const auto sequence = referenceTones(notes,442,rate,true,ms);
+      const auto step = static_cast<std::size_t>(rate * ms / 1000);
+      REQUIRE(sequence.frames == notes.size() * step);
+      for (std::size_t i = 0; i < notes.size(); ++i) {
+        const auto start = i * step;
+        CHECK(sequence.samples[start] == 0);
+        CHECK(sequence.samples[start+step-1] == 0);
+        int cycles = 0;
+        for (auto j = start + 1; j < start + step; ++j)
+          if (sequence.samples[j-1] <= 0 && sequence.samples[j] > 0) ++cycles;
+        CHECK(std::abs(cycles - ms * app::tuner::frequency(notes[i],442)/1000) < 1);
+      }
+    }
+  }
+  CHECK(referenceTones({60,61,62,63,64,65,66,67,68},440,rate,true).samples.empty());
+}
+
+TEST_CASE("Arpeggios follow the chosen piano or guitar voicing", "[desktop-tuner][piano]") {
+  using namespace app::music;
+  // Deliberately include a repeated pitch and a descending step.
+  for (const auto& notes : {voicing(71, 2, 3), std::vector<int>{40, 47, 52, 56, 52, 64}}) {
+    for (int rate : {8000, 44100, 48000, 96000}) {
+      const auto chord = referenceTones(notes, 440, rate);
+      REQUIRE(chord.frames == static_cast<std::size_t>(2 * rate));
+      REQUIRE(std::all_of(chord.samples.begin(), chord.samples.end(),
+                          [](double v) { return std::abs(v) <= .300001; }));
+      const auto sequence = referenceTones(notes, 440, rate, true);
+      const auto step = static_cast<std::size_t>(rate * 2 / 5);
+      REQUIRE(sequence.frames == notes.size() * step);
+      REQUIRE(sequence.samples.size() == sequence.frames);
+      for (std::size_t k = 0; k < notes.size(); ++k) {
+        const auto start = step * k;
+        CAPTURE(rate, k, notes[k]);
+        CHECK(sequence.samples[start] == 0);
+        CHECK(std::abs(sequence.samples[start + step - 1]) < .001);
+        int rising = 0;
+        for (std::size_t i = start + 1; i < start + step; ++i)
+          if (sequence.samples[i - 1] <= 0 && sequence.samples[i] > 0) ++rising;
+        CHECK(std::abs(rising - .4 * app::tuner::frequency(notes[k])) < 1);
+      }
+    }
+  }
+  CHECK(referenceTones({21, 108}, 440, 48000, true).frames == 38400);
+  CHECK(referenceTones({21, 108}, 440, 8000, true).samples.empty());
+  CHECK(referenceTones({20}, 440, 48000, true).samples.empty());
+  CHECK(referenceTones({109}, 440, 48000, true).samples.empty());
+  CHECK(referenceTones({40, 45, 50, 55, 59, 64, 67}).samples.empty());
+  CHECK(referenceTones({}, 440, 48000, true).samples.empty());
+}
 
 TEST_CASE("Desktop tuner windows retain low notes across source rates", "[desktop-tuner]") {
   for (double rate : {8000., 16000., 44100., 48000., 96000., 192000.}) {

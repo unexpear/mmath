@@ -1,14 +1,42 @@
-# D22, D29, D30 — The Desktop App (complete)
+# Desktop implementation and verification
 
-Status: 368/368 test cases (640,468 assertions) on MSVC Release+Debug, UCRT64 GCC Release+Debug, GCC-13 Release+Debug, Clang-18 Release+Debug, GCC ASan+UBSan (zero reports; test binary plus all 20 examples clean), Clang-18 TSan (zero reports) · Probes: 10/10 · App: builds with no warnings on MSVC /W4 /WX and
+For everyday use, see the [desktop guide](desktop-guide.md),
+[printable quick start](Quick-start.pdf) or
+[keyboard shortcuts](desktop-guide.md#keyboard-shortcuts).
+
+## Startup and in-app help
+
+With no source loaded, Analyzer offers **Arrange**, **Open score**,
+**Play piano**, **Open tuner**, **Open WAV**, **Play demo** and
+**Use microphone**. **Analyzer controls** shows the processing panels
+without loading a file. Select Analyzer again to return to the start
+screen while no source is active.
+
+![Start screen with shortcuts for music and audio](images/start.png)
+
+**F1** opens help at the current view or processing panel.
+Search accepts multiple words in any order. While typing, Up and Down
+browse results. **Ctrl+F** selects the query. **Esc** or **F1** closes
+the panel. A **Go to** button opens the corresponding controls.
+**Ctrl+O** opens the file picker for the current view. In Arrange,
+**Ctrl+S** opens the score save dialog.
+
+Run `mmathen_app --help` for the terminal usage guide. It runs before
+display and audio initialization. The installed Linux executable is
+named `mmathen`.
+
+## Original engineering record
+
+Original D30 verification covered 368/368 test cases (640,468 assertions) on MSVC Release+Debug, UCRT64 GCC Release+Debug, GCC-13 Release+Debug, Clang-18 Release+Debug, GCC ASan+UBSan (zero reports; test binary plus all 20 examples clean), Clang-18 TSan (zero reports) · Probes: 10/10 · App: builds with no warnings on MSVC /W4 /WX and
 UCRT64 GCC -Wall -Wextra -Werror, and on Linux (WSL, GCC 13, Wayland via
 WSLg); verified by window captures on Windows and Linux (below).
 
 A cross-platform desktop application (SDL3 + Dear ImGui) for WAV files,
 with playback, and for a microphone. It is an **optional build**
 (`-DMMATHEN_BUILD_APP=ON`, off by default): the core library stays header-only
-with zero dependencies, and the tests and CI never fetch SDL or ImGui.
-Every number the app draws or plays comes from the tested library headers.
+with zero dependencies. The desktop CI job builds the window and uses
+SDL dummy devices to test file handling, instruments and score exports.
+The core test matrix runs independently of SDL and ImGui.
 
 ## New code
 
@@ -19,6 +47,8 @@ Every number the app draws or plays comes from the tested library headers.
 | `analysis/analyzer.h` (D22) | `BandAnalyzer`: streaming band levels with meter ballistics (instant attack, linear release, peak hold) |
 | `core/triple_buffer.h` (D29) | lock-free newest-value hand-off (UI → audio settings), never torn |
 | `app/engine.h` (D30) | the audio engine and its threading rules |
+| `app/help_topics.h`, `app/help_panel.h` | Searchable offline topics, tool links, keyboard focus and responsive layout |
+| `app/arrange_panel.h`, `app/arrangement.cpp` | Score editing, playback, persistence and rendering |
 | `app/spectrum_app.cpp` (D30) | the UI; capture options for verification |
 | `CMakeLists.txt` | `MMATHEN_BUILD_APP`: pinned SDL 3.4.16 (`fa2c02b…`) and Dear ImGui v1.92.9b (`f1cc2ae…`) via FetchContent; `SDL_X11_XTEST` off (unused, and SDL's configure otherwise fails on Linux hosts without libxtst-dev) |
 
@@ -47,8 +77,9 @@ clip count → output + analyser.
 
 ## UI (`app/spectrum_app.cpp`)
 
-- **Transport**: open WAV (dialog or drag-drop), a physics demo, play,
-  pause, stop, loop, A–B loop markers, Space to toggle play.
+- **Playback** works with a WAV file or the built-in demo. Drag the waveform
+  to seek. The **Shortcuts** button lists the keys for playback and looping.
+  Stop returns to the beginning. Seeking while paused keeps playback paused.
 - **Views**: a clickable whole-track spectrogram (click seeks, with a
   crossfade), 1/3-octave or octave bars with peak hold, a spectrum line
   with the exact EQ curve, a live scrolling spectrogram, level meters with
@@ -67,11 +98,300 @@ clip count → output + analyser.
   tempo, rendered on a worker thread; Revert.
 - **Settings tab**: crossfade length and curve; analyzer resolution and
   floor.
-- **Tuner**: YIN on the newest 4096 samples, 15 times a second.
+- **Music & tuner** tracks one note at a time with pYIN. The analysis
+  window adapts to the sample rate and instrument range. The tuner refines
+  stable notes and compares them with the selected target.
 - **Loudness** (D31): BS.1770 momentary, short-term, integrated, LRA and
   true peak of the output, with a reset.
 
+## Working with a recording
+
+In any view, use **Ctrl +** or **Ctrl -** to resize the text from 90% to
+150%. Press **Ctrl 0** to return to the default. Text size changes last for
+the current session.
+
+| Control | Action |
+|---|---|
+| Space | Play or pause |
+| J / L | Move back or forward five seconds |
+| Shift + J / L | Move back or forward 0.1 seconds |
+| A / B | Mark the start or end of a selection in Analyzer or Music & tuner |
+| Loop | Repeat the selection, or the whole recording when no valid loop is set |
+| Clear A-B | Remove the selection |
+
+The marker times and selection length appear above the waveform. A loop
+needs room for two crossfades. If the app reports a short selection, move
+the markers farther apart or shorten the crossfade in Settings.
+
+**EQ A** and **EQ B** hold two manual setups for the current session. The
+first switch to B copies A. Try editing the bands in B and switching back
+to A to compare. Each setup includes Graphic and Parametric bands, EQ
+volume, routing, solver, bypass and automatic headroom. **Copy A to B**
+or **Copy B to A** replaces the other setup. Match EQ uses the loaded
+recording and pauses during microphone input.
+
+**Repair** keeps one step of undo and redo. Applying a repair keeps the
+playhead, pause state and selection. A failed repair preserves the previous
+undo. Loading a different recording, rendering a pitch or tempo change,
+or reverting to the original clears repair history, the noise profile and
+the selection.
+
+### Practicing with an instrument
+
+Open **Music & tuner** and choose an **Instrument**. The app also accepts
+the following launch options, with an optional recording path.
+
+| Option | Starting view | Other tunings |
+|---|---|---|
+| `--tuner` | General music, chromatic | |
+| `--piano` | Piano, A0 through C8 | |
+| `--orchestra` | Orchestra keyboard with all four sections | |
+| `--guitar` | Standard E | Drop D, Open G, Open D, Open C, Open E, DADGAD, Half step down, D standard, Drop C |
+| `--bass` | Four-string standard | Four-string Drop D, five-string low B, six-string low B and high C |
+| `--ukulele` | High G | Low G, Baritone |
+| `--violin` | G3 D4 A4 E5 | |
+| `--viola` | C3 G3 D4 A4 | |
+| `--cello` | C2 G2 D3 A3 | |
+| `--mandolin` | G3 D4 A4 E5 | |
+| `--mandola` | C3 G3 D4 A4 | |
+| `--double-bass` | E1 A1 D2 G2 | |
+
+**Auto strings** finds the closest open string. On mandolin and mandola,
+use **Auto courses** and pluck one string of each pair. Select an open string
+or a spot on the **Fingerboard** to lock the target. **Chromatic** follows
+the nearest note instead. The target and all preview tones use the A4
+reference in **Tuning settings**.
+
+String 1 is the top row. Position 0 is open. The board covers one octave
+and uses semitone offsets for violin, viola, cello and double bass. Blue marks the
+selected position. Green shows every position with the detected pitch.
+**Hear note** plays your selection. **Hear open strings** plays each
+string in order, ending with string 1. On a high-G ukulele this plays
+G4, C4, E4, A4. On mandolin and mandola, **Hear open courses** plays
+the four pairs from lowest to highest.
+
+For a fingering diagram, open the **Chord library** on mandolin, mandola,
+Standard E guitar, or High G or Low G ukulele. Mandolin and mandola share
+24 fingerings. A shape sounds a fifth lower on mandola. Fret both strings
+of each course together. **Hear chord** plays the displayed
+voicing together. **Arpeggio** plays one note at a time, skipping muted
+strings. The tuner measures a single pitch and cannot identify which
+physical string you used.
+
+### Playing the instruments
+
+**Instrument** sets the tuner layout and chooses a matching sound. Use
+**Sound** to change only the playback voice. For example, choose Piano,
+turn on **Play on click**, then select Concert harp, Flute or Marimba to
+play that sound from either keyboard. Guitar starts with steel strings.
+Select Nylon guitar for a softer attack.
+
+The app includes 428 recordings and works offline. Each key uses the
+closest recorded pitch for each part, shifted to your A4 reference.
+Choose **Mandolin** for the Celtic Oval or **Mandolin A-50** for the
+Gibson Oval. Both have a separate recording at every position on the
+fingerboard. Viola and cello use recordings of sections. Pitches outside
+an instrument's usual register can sound less natural. For a steady tuning
+reference without vibrato, choose **Pure tone**. General music starts
+with this sine wave.
+
+**Playing style** sets how strongly the next notes sound. Reduce **Touch**
+to soften the attack and upper harmonics. **Note spacing** sets the
+interval between successive attacks for arpeggios and open strings, from
+150 to 900 ms. **Reset sound and style** restores the instrument's default
+voice, touch and 400 ms spacing. The pure tone has a fixed attack.
+
+On piano, choose a chord and inversion. Both keyboards show the voicing.
+Use **Hear root tone**, **Hear chord tones** or **Arpeggio** to listen.
+Enable **Play on click** to hear individual pitches when you select them
+on either keyboard or a fingerboard. It starts off so you can explore
+silently.
+
+For guitar, ukulele, mandolin or mandola chords, **Strum** sweeps across the sounding strings
+24 ms apart. This option is available with instrument sounds. **Hear chord**
+starts all the notes together. Notes and chords last up to two seconds.
+Arpeggios let successive notes ring into each other. **Stop tone** fades out a preview.
+Playback resumes if it was active. A paused recording stays paused, and
+the preview preserves its edits, selection and undo history.
+
+### Scale practice
+
+Open **Scale practice** below the keyboard in Music & tuner. Choose a
+root and one of eight patterns. **Play up** and **Play down** use the
+current sound, tuning and note spacing. Click a degree to hear it by
+itself. Hover to check the corresponding piano key and frequency.
+
+For roots above C7, practice moves down one octave so every note fits on
+the 88-key keyboard. The chord selection keeps its original root.
+
+### Playing the orchestra
+
+Choose **Orchestra** in **Instrument**. Turn on **Play on click** and play
+the keyboard, or choose a root, chord and inversion and press **Hear chord
+tones**. The **Full orchestra** sound is also available on the fingerboard.
+
+Open **Section mix** to set the levels of strings, woodwinds, brass and
+percussion. **Solo** brings one section to full level and mutes the rest.
+**Reset mix** restores the four default levels. Press **Hear mix** to
+preview the current chord or selected fingerboard note and **Stop** to
+end the preview. Changes take effect on the next preview.
+The three ensemble choices in **Sound** provide strings,
+woodwinds or brass independently of this mix.
+
+For each note, the renderer picks instruments by register, doubles the note
+in unison or at the octave and staggers entrances slightly. Percussion
+uses timpani, marimba or glockenspiel by register. Use **Sound** to play
+individual parts such as oboe or horn, or to compare sustained and
+pizzicato strings. Keyboard pitches are in concert pitch.
+
+The listening volume and mute apply to previews. A selected microphone
+stays open, and the app keeps generated samples out of the analysis input.
+Headphones help keep the physical microphone from picking up the speakers.
+
+To check instrument selection, open strings, pitch offsets and silent input
+with generated audio and SDL dummy devices, run
+`python3 tools/real_audio/check_desktop_instruments.py --exe build/mmathen_app`.
+Add `--quick` to sample one open string per instrument.
+
+## Arranging a piece
+
+Open **Arrange** or launch with `--arrange` to start with mandolin,
+strings, pizzicato bass and flute. Choose **Orchestra** or launch with
+`--symphony` to open [Northwind](../examples/arrangements/Northwind.mmusic).
+Its 20 parts trade a melody over 24 bars. **Example** restores the small
+starter score. **Blank** starts a four-bar score with one piano track
+at 112 BPM. **Ctrl+Z** restores the previous score.
+
+Set **Step entry** to **Beat** or **Eighth** to advance after clicking
+a piano key. With Eighth, an untouched empty cell gets a half-beat note.
+**Off** keeps the selection in place. The cursor stays on the last valid
+step at the end of a score. Left and Right move by one cell, or by a bar
+with Shift. Up and Down select tracks. Delete or Backspace clears one
+cell. Active text fields, popups and Tab navigation take priority.
+
+Try [River Suite](../examples/arrangements/River-Suite.mmusic) for a
+three-minute piece using all 24 tracks and 64 bars. Open the score or
+drop it on the app. For shorter examples, try
+[First Light](../examples/arrangements/First-Light.mmusic) or
+[Orchard Reel](../examples/arrangements/Orchard-Reel.mmusic).
+
+### Building a score
+
+1. Set the tempo from 48 to 200 BPM and choose 1 to 64 bars of 4/4.
+   At the slowest tempo 64 bars last 5 minutes and 20 seconds.
+   Reducing the bar count preserves hidden notes, even after saving.
+2. Select a row by name or use the track selector above the grid.
+   **Add track** inserts an empty piano part after the selected one.
+   **Duplicate** copies the part and its mix settings. Use **Up** and
+   **Down** to reorder the parts. **Remove** deletes the selected part.
+   The score keeps at least one track.
+3. Pick a cell, then choose a pitch on the keyboard. **&** marks the
+   eighth note between two numbered beats. Choose **Voicing** for
+   single notes or chords. **Beats** sets the maximum hold to half a
+   beat or 1 to 8 whole beats. A line under a dash shows a hold. The
+   next attack ends it. **Copy next** copies the cell one eighth note
+   ahead. **Clear beat** removes the selected attack. **Clear notes**
+   clears all tracks, including hidden bars.
+4. Use **Go to bar** or the page buttons to move around. **Follow**
+   keeps the current playback position in view. Manual page changes
+   turn it off. Under **Passage**, set the first and last bars, choose
+   a destination, and click **Copy bars**. The copy overwrites notes at
+   the destination and extends the score if needed. Check **Selected
+   track only** to copy a single part. Use **Ctrl Z** and **Ctrl Y** to
+   undo and redo edits.
+
+### Shaping the performance
+
+Each part has a **Sound**, **Level**, **Pan** and **Mute**. **Solo**
+temporarily overrides mute. Click it again to restore the mix. **Hear**
+auditions the selected note in isolation, even on a muted track.
+**Play on click** auditions each key as you enter notes.
+
+Use **Touch** to vary the weight and brightness of individual notes.
+With **Style**, choose **Natural** for the regular envelope, **Legato**
+to overlap adjacent attacks, **Staccato** for short notes, **Accent**
+for emphasis or **Tremolo** for repeated attacks. Try tremolo on the
+Mandolin A-50 in bars 9–16 of Northwind. Bowed strings, winds and brass
+can sustain for up to ten seconds. Plucks, piano and percussion retain
+their recorded decay.
+
+Raise **Humanize** to vary entrances, tone and emphasis. The variations
+repeat on each playback and export. **Hall** adds stereo reflections.
+Set it to zero for a dry mix.
+
+### Playback and export
+
+Press **Play mix** or Space to play. **Loop** repeats the score. To
+rehearse a few bars, open **Passage**, select the first and last bars
+and check **Play this range only**. Notes held into the passage continue
+from the selected bar. Press **Stop** or Space to end playback. An
+underlying recording resumes after the mix. Press **Play mix** again to
+hear edits made during playback.
+
+**Save** writes an editable `.mmusic` score in version 2. Version 1
+scores still open. Save to a new filename if you need a copy for older
+versions of MMathEn. **Export WAV** renders all active bars once at
+48 kHz in 24-bit stereo with A4 at 440 Hz. It uses the score's mix,
+including mute and solo. The rehearsal range, loop, listening volume,
+analyzer effects and microphone have no effect on the export.
+
+To render and capture both orchestral examples from the project folder, run
+
+```sh
+build/mmathen_app --symphony --export Northwind.wav --capture Northwind.png
+build/mmathen_app examples/arrangements/River-Suite.mmusic --export River-Suite.wav --capture River-Suite.png
+```
+
+Use `python3 tools/real_audio/check_arrangements.py --exe build/mmathen_app`
+to verify these renders, the legacy score format, the final eighth note
+of a 320-second score and recovery after an invalid file.
+
+### Exporting a clip
+
+Set A and B, then choose **Settings → Export A-B**. The first frame at A is
+included and the frame at B is excluded. The app processes the clip as a
+standalone recording, so filters and dynamics start fresh and loudness
+normalization uses just the clip. **Export WAV (24-bit)** still renders the
+entire track. The Loop switch has no effect on export.
+
+Choose **Cancel export** to discard a pending WAV render. WAV and SVG saves
+require permission to create a temporary folder beside the destination.
+The app replaces the destination only after the new file closes successfully.
+It leaves symbolic links, directories and read-only destinations alone.
+
 ## Verification by capture
+
+When combined, command-line processing runs the pitch or tempo change
+first, then Match EQ, then WAV export. If a processing step fails, the app
+skips the remaining steps. A capture can still contain a diagnostic
+screenshot. Check the exit code to determine whether the run succeeded.
+
+Capture and export destinations must be distinct from all input paths
+and from each other, including the automatic text report and any inferred
+WAV suffix. The app checks both artifacts for write and close errors.
+Tuner monitoring bypasses processing while WAV exports retain the
+requested effects. Score renders reject Analyzer settings. Microphone
+mode accepts no input file or offline export.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Capture and requested processing completed |
+| 1 | Invalid options, conflicting file paths or startup failure |
+| 2 | Screenshot or text report could not be saved |
+| 3 | Audio source or device failure |
+| 4 | Background processing or export failed |
+
+Run `python3 tools/real_audio/check_desktop_workflow.py --exe build/mmathen_app`
+with the path to the built executable. The check first verifies terminal help and invalid options without a
+display. It then uses the demo and SDL dummy devices. It verifies the processed WAV, error codes and preservation of an
+existing export destination after a failed match.
+
+For a clip, pass `--export-range` with start and end times in seconds on
+the rendered timeline. This example exports 1.25 seconds from the demo.
+
+```sh
+mmathen --capture demo.png --flat --export clip.wav --export-range 0.5 1.75
+```
 
 `mmathen_app --capture out.png [...]` runs a scenario, waits for any
 background job, then saves the window and a statistics file. Measured on
@@ -95,10 +415,11 @@ D33–D38 added the Repair tab, de-esser, multiband, the ACGE graphic solver,
 mid/side EQ targets, PGHI/hybrid pitch/time, a pYIN tuner, and linear-phase
 and normalized export. See `39-d33-d38-repair-pitch-tsm-multiband.md`.
 
-## Limits
+## Limits of the original verification
 
-- The microphone path is built and wired, but on this machine Windows
-  denied access, so it couldn't be exercised.
+- Windows denied microphone access in the original test. Synthetic
+  input checks exercise the processing path independently of physical
+  device permissions and acoustic conditions.
 - ThreadSanitizer (added after this record's first draft, option
   `MMATHEN_SANITIZE_THREAD`, CI job `tsan`) runs the whole suite clean,
   including both two-thread stress tests; a deliberate race was confirmed

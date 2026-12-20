@@ -16,6 +16,7 @@ struct AudioOutput {
 inline bool restoreFileSource(Engine& engine, SDL_AudioStream* stream, double fileRate) {
   if (!stream || !engine.reader || engine.trackFrames == 0) return false;
   SDL_LockAudioStream(stream);
+  engine.previewing.store(false);
   engine.mode.store(kNone);
   engine.playing.store(false);
   const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, static_cast<int>(fileRate)};

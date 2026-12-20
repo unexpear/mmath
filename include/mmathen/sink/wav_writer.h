@@ -100,7 +100,7 @@ class WavWriter {
     out_.flush();
     const bool ok = out_.good() && written_ == total_;
     out_.close();
-    if (!ok) return R::failure(RenderError::SinkFailure);
+    if (!ok || out_.fail()) return R::failure(RenderError::SinkFailure);
     return R::success(FrameCount{written_});
   }
 

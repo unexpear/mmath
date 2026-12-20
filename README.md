@@ -1,0 +1,54 @@
+# MMathEn
+
+MMathEn is a desktop music arranger, instrument practice tool and WAV
+editor built on a C++20 audio and music library.
+
+**[Two-page quick start (PDF)](docs/Quick-start.pdf)** ·
+**[Desktop guide](docs/desktop-guide.md)** ·
+[Keyboard shortcuts](docs/desktop-guide.md#keyboard-shortcuts) ·
+[Troubleshooting](docs/desktop-guide.md#troubleshooting)
+
+## Try the desktop app
+
+Start MMathEn and press **F1** for searchable offline help. Type a task,
+such as `step entry` or `loop bars`, then choose a **Go to** button.
+
+- **Write music** with **Arrange → Blank**. Set **Step entry** to
+  **Beat** and click a melody on the piano. Press **Space** to listen.
+- **Hear an orchestra** with **Arrange → Orchestra → Play mix**.
+  Open [River Suite](examples/arrangements/River-Suite.mmusic) to
+  explore a 24-part score. [Northwind](examples/arrangements/Northwind.mmusic),
+  [First Light](examples/arrangements/First-Light.mmusic) and
+  [Orchard Reel](examples/arrangements/Orchard-Reel.mmusic) are also editable.
+- **Practice** with **Play piano**, or choose **Music & tuner** and
+  select your instrument. Enable **Microphone** for live tuning.
+- **Edit a recording** by opening a WAV or choosing **Play demo**.
+  Mark a phrase with **A** and **B** and turn on **Loop**.
+
+Save a `.mmusic` score to keep editing your parts. Export a WAV for
+listening in another app.
+
+![Search for step entry in the Arrange help panel](docs/images/help.png)
+
+## Build from source
+
+The desktop app requires CMake 3.25 or newer and a C++20 compiler.
+CMake fetches pinned versions of SDL3 and Dear ImGui for the desktop
+build and Catch2 for tests. From the project directory, run
+
+```sh
+cmake -S . -B build -DMMATHEN_BUILD_APP=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target mmathen_app mmathen_tests
+ctest --test-dir build -C Release --output-on-failure
+```
+
+On a single-configuration Linux build, launch with `./build/mmathen_app`
+or run `./build/mmathen_app --help` for command-line options.
+Multi-configuration generators place the executable in the selected
+configuration directory, for example `build/Release/mmathen_app.exe`.
+
+For the standalone library, use the `mmathen_core` CMake target.
+The [documentation index](docs/README.md) covers the music theory,
+signal processing and validation work. See the
+[desktop implementation notes](docs/37-d22-d30-desktop-app.md) for
+audio routing, capture options and regression checks.

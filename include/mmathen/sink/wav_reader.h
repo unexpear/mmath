@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -176,11 +177,20 @@ inline std::uint16_t le16(const unsigned char* p) {
 [[nodiscard]] inline Result<WavData, QuantityError> readWavFile(
     const std::string& path) {
   using R = Result<WavData, QuantityError>;
-  std::ifstream f(path, std::ios::binary);
-  if (!f) return R::failure(QuantityError::RangeError);
-  std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(f)),
-                                   std::istreambuf_iterator<char>());
-  return parseWav(bytes);
+  // Directories can open as streams on Linux, then throw on the first
+  // read. Other special files (notably pipes) can block the UI indefinitely.
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec)) return R::failure(QuantityError::RangeError);
+  try {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return R::failure(QuantityError::RangeError);
+    std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(f)),
+                                     std::istreambuf_iterator<char>());
+    if (f.bad()) return R::failure(QuantityError::RangeError);
+    return parseWav(bytes);
+  } catch (const std::ios_base::failure&) {
+    return R::failure(QuantityError::RangeError);
+  }
 }
 
 }  // namespace mmathen

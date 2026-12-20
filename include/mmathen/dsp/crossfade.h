@@ -179,8 +179,10 @@ class SpliceReader {
   std::size_t read(double* out, std::size_t frames) noexcept {
     const auto ch = static_cast<std::size_t>(channels_);
     for (std::size_t i = 0; i < frames; ++i) {
-      if (loop_ && !fading_ && loopEnd_ - loopStart_ >= 2 * fade_ &&
-          main_ + fade_ >= loopEnd_ && main_ < loopEnd_)
+      // A seek can enter the seam mid-fade, or a new loop can end behind
+      // the playhead. In both cases the next voice must start at the loop.
+      if (loop_ && loopEnd_ - loopStart_ >= 2 * fade_ &&
+          main_ >= loopEnd_ - fade_)
         jumpTo(loopStart_);
       if (!fading_ && main_ >= frames_) return i;
       if (fading_) {
@@ -194,7 +196,8 @@ class SpliceReader {
       } else {
         for (std::size_t c = 0; c < ch; ++c) out[i * ch + c] = at(main_, c);
       }
-      ++main_;
+      // The outgoing voice may still be fading after the new one ends.
+      if (main_ < frames_) ++main_;
     }
     return frames;
   }

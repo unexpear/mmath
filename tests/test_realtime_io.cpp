@@ -129,6 +129,7 @@ TEST_CASE("WAV round trip through the writer is exact", "[d22core]") {
     exact = exact && w.samples[i] == WavSink::encodeSample(x[i]) / 32767.0;
   CHECK(exact);
   CHECK(readWavFile("no_such_file_d22.wav").error() == QuantityError::RangeError);
+  CHECK(readWavFile(".").error() == QuantityError::RangeError);
 }
 
 TEST_CASE("WAV reader handles 24-bit, float, extensible, extra chunks",

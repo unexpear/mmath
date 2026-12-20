@@ -361,6 +361,7 @@ inline std::string rampColor(double t) {
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
   if (!f) return R::failure(QuantityError::RangeError);
   f.write(text.data(), static_cast<std::streamsize>(text.size()));
+  f.close();
   if (!f) return R::failure(QuantityError::RangeError);
   return R::success(text.size());
 }
