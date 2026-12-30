@@ -21,8 +21,8 @@ struct ArrangePanel {
   // Step entry can move the selection before the mixer receives Listen.
   int listenTick() { return std::exchange(auditionTick,std::nullopt).value_or(tick); }
   int fromBar = 1, throughBar = 4, destination = 5;
-  enum PassageEdit { Copy, Transpose, Dynamics };
-  int passageEdit = Copy, semitones = 2, firstTouch = 45, lastTouch = 90;
+  enum PassageEdit { Copy, Transpose, Dynamics, ChangeStyle };
+  int passageEdit = Copy, semitones = 2, firstTouch = 45, lastTouch = 90, passageStyle = Swell;
   bool pitchRejected = false;
   bool singleTrack = false, useRange = false, follow = true, reveal = true;
   BarRange playbackRange() const {
@@ -198,7 +198,7 @@ struct ArrangePanel {
     ImGui::Checkbox("Play this range only",&useRange);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loop repeats the range. WAV export always uses the full score.");
     ImGui::Separator();
-    constexpr const char* tools[]={"Copy bars","Transpose","Shape dynamics"};
+    constexpr const char* tools[]={"Copy bars","Transpose","Shape dynamics","Set style"};
     ImGui::SetNextItemWidth(-1);
     if (ImGui::Combo("##passage-edit",&passageEdit,tools,IM_ARRAYSIZE(tools))) pitchRejected=false;
     if (score.tracks()>1 && ImGui::Checkbox("Selected track only",&singleTrack)) pitchRejected=false;
@@ -213,11 +213,18 @@ struct ArrangePanel {
       ui::caption("Overwrites destination notes. Undo is available.");
       enabled=destination!=fromBar;
     } else {
+      if (passageEdit==ChangeStyle) {
+        ImGui::SetNextItemWidth(-1);
+        ImGui::Combo("##passage-style",&passageStyle,styles,IM_ARRAYSIZE(styles),IM_ARRAYSIZE(styles));
+      }
+      const bool chordsOnly=passageEdit==ChangeStyle && rolledChord(passageStyle);
       bool notes=false;
       for (int i=0; i<score.tracks() && !notes; ++i) {
         if ((part>=0 && i!=part) || (passageEdit==Transpose && unpitched(score.parts[i].voice))) continue;
-        for (int t=8*from; t<8*throughBar; ++t)
-          if (score.parts[i].at(t).root) { notes=true; break; }
+        for (int t=8*from; t<8*throughBar; ++t) {
+          const auto& cell=score.parts[i].at(t);
+          if (cell.root && (!chordsOnly || cell.chord>=0)) { notes=true; break; }
+        }
       }
       enabled=notes;
       if (passageEdit==Transpose) {
@@ -225,17 +232,25 @@ struct ArrangePanel {
         enabled=enabled && semitones!=0;
         ui::caption("Moves notes and chords together. Skips the drum kit, snare and sleigh bells.");
         if (pitchRejected) ImGui::TextWrapped("A note would fall outside A0 to C8. Choose a smaller shift.");
-      } else {
+      } else if (passageEdit==Dynamics) {
         slider("##first-touch",firstTouch,0,100,"First touch %d%%");
         slider("##last-touch",lastTouch,0,100,"Last touch %d%%");
         ui::caption("Replaces touch from the first attack to the last. A single attack uses First touch.");
+      } else if (chordsOnly) {
+        ui::caption("Rolls each chord from one end to the other. Leaves single notes unchanged.");
+      } else if (passageStyle>=Swell && passageStyle<=Diminuendo) {
+        ui::caption("Shapes each note separately. Try a long hold on strings, winds or brass.");
+      } else {
+        ui::caption("Replaces the style on each note and chord starting in these bars.");
       }
-      if (!notes) ImGui::TextWrapped("No matching notes start in these bars.");
+      if (!notes) ImGui::TextWrapped("%s",chordsOnly ? "No chords start in these bars." : "No matching notes start in these bars.");
     }
     ImGui::BeginDisabled(!enabled);
-    if (ImGui::Button(passageEdit==Copy ? "Copy bars" : passageEdit==Transpose ? "Apply transpose" : "Apply dynamics")) {
+    constexpr const char* actions[]={"Copy bars","Apply transpose","Apply dynamics","Apply style"};
+    if (ImGui::Button(actions[passageEdit])) {
       if (passageEdit==Copy) score.copyBars(from,count,destination-1,part);
       else if (passageEdit==Transpose) pitchRejected=!score.transposeBars(from,count,semitones,part);
+      else if (passageEdit==ChangeStyle) score.setStyle(from,count,passageStyle,part);
       else score.rampTouch(from,count,firstTouch,lastTouch,part);
       if (!pitchRejected) {
         tick=8*(passageEdit==Copy ? destination-1 : from);
@@ -341,7 +356,7 @@ struct ArrangePanel {
           auto* draw=ImGui::GetWindowDrawList();
           if (i%8==0) draw->AddLine({a.x-2,a.y+3},{a.x-2,b.y-3},IM_COL32(136,159,175,142),1);
           if (!cell.root) {
-            for (int j=i-1; j>=0 && j>i-2*maxLength; --j) {
+            for (int j=i-1; j>=0 && j>=i-2*maxLength; --j) {
               if (part.at(j).root) {
                 if (score.carriesInto(t,j,i))
                   draw->AddLine({a.x,b.y-5},{b.x-3,b.y-5},ImGui::GetColorU32(audible ? c : ui::muted),2);
@@ -494,7 +509,11 @@ struct ArrangePanel {
       ImGui::EndCombo();
     }
     ui::sameLineIfFits(ui::comboWidth(styles)+ui::buttonWidth("Style"));
-    ImGui::Combo(ui::field("Style",ui::comboWidth(styles),false).c_str(),&cell.style,styles,IM_ARRAYSIZE(styles));
+    ImGui::Combo(ui::field("Style",ui::comboWidth(styles),false).c_str(),&cell.style,styles,IM_ARRAYSIZE(styles),IM_ARRAYSIZE(styles));
+    if (ImGui::IsItemHovered()) {
+      if (rolledChord(cell.style)) ImGui::SetTooltip("Choose a chord under Voicing to hear the notes enter in order.");
+      else ImGui::SetTooltip("Try Swell on a held note, or Roll up and Roll down on a chord.");
+    }
     ImGui::SliderInt(ui::field("Beats",180*ui::unit(),false).c_str(),&cell.length,0,maxLength,
                      cell.length ? "%d" : "1/2",ImGuiSliderFlags_AlwaysClamp);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ends at the next note or the sample's natural release.");

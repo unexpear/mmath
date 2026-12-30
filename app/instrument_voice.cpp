@@ -141,17 +141,25 @@ Loop findLoop(const std::vector<double>& audio, double period, bool alternate) {
 
 double ease(double t) { return t*t*(3-2*t); }
 
+double sampleStride(const Recording& r, int midi, double a4, double rate) {
+  return r.rate() / rate * (a4 / 440.0) * std::exp2((midi - r.midi) / 12.0);
+}
+
+constexpr double takes[] = {0, .55, -.85, .3, -.45, .95, -.2, .7, -.65};
+int takeOffset(const Recording& r, int variation, bool sustain) {
+  return variation ? static_cast<int>((1+takes[variation])*r.rate()*(sustain ? .004 : .0007)) : 0;
+}
+
 int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, double touch,
-             int start, int length, double gain, bool arranged, int variation) {
+             int start, int length, double gain, bool arranged, int variation, double dampSeconds=0) {
   const double rate = out.rate.value();
-  const double stride = r.rate() / rate * (a4 / 440.0) * std::exp2((midi - r.midi) / 12.0);
+  const double stride = sampleStride(r,midi,a4,rate);
   length = std::min(length, static_cast<int>(out.frames)-start);
   if (length < 3) return 0;
   const auto shape = envelope(r.voice);
   const bool sustain = (arranged || r.synthesized) && shape.swell > 0;
   // Deterministic changes to the attack, level and brightness keep repeated
   // notes distinct without shifting their pitch or moving their beat.
-  constexpr double takes[] = {0, .55, -.85, .3, -.45, .95, -.2, .7, -.65};
   const double accent = takes[variation];
   const double frequency = tuner::frequency(midi,a4);
   int offset = 0;
@@ -159,13 +167,16 @@ int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, dou
     const double lead = std::min(.09*rate,.22*length) * (1-.16*accent);
     offset = attackStart(r,static_cast<int>(lead*stride));
   }
-  if (variation) offset += static_cast<int>((1+accent)*r.rate()*(sustain ? .004 : .0007));
+  offset += takeOffset(r,variation,sustain);
   const int available = static_cast<int>((r.frames-offset)/stride);
   const double period = rate/frequency;
   // A short recording must still fit the overlap and the phase search.
   if (!sustain || available < 80 || available < 12*period) length = std::min(length,available);
   if (length < 3) return 0;
-  const int release = std::min(length / 3, static_cast<int>(rate * (arranged ? shape.release : .16)));
+  // Short notes end before the cached player's own damper. Apply the
+  // selected mute speed in real time, independent of transposition.
+  const double tail = dampSeconds>0 ? dampSeconds : shape.release;
+  const int release = std::min(length / 3, static_cast<int>(rate * (arranged ? tail : .16)));
   gain *= 1 + .042*accent;
   // A lighter touch softens the attack and damps upper partials. Air and bow
   // noise, hammer attacks and string decay come from the recordings themselves.
@@ -359,6 +370,17 @@ std::span<const Seat> ensemble(Voice voice) {
   static constexpr Seat mallets[] = {
     {Voice::Marimba, 21, 80, 1., .78, 0}, {Voice::Xylophone, 67, 108, .29, .90, 4},
     {Voice::Glockenspiel, 79, 108, .28, .54, 7}};
+  static constexpr Seat lowStrings[] = {
+    {Voice::DoubleBass, 21, 50, .67, .95, 8}, {Voice::Cello, 36, 108, .98, .82, 0}};
+  static constexpr Seat hornWinds[] = {
+    {Voice::Bassoon, 21, 60, .75, .61, 6}, {Voice::Horn, 39, 72, .49, 1., 12},
+    {Voice::Clarinet, 50, 108, .96, .67, 0}};
+  // Let the pluck define the attack, then leave the sustain to the flute.
+  static constexpr Seat fluteHarp[] = {
+    {Voice::Harp, 21, 89, .62, .95, 0}, {Voice::Flute, 60, 108, .96, .84, 9}};
+  // Above the violins through G4, then join them in unison at C5.
+  static constexpr Seat fluteViolins[] = {
+    {Voice::Violins, 21, 86, 1., .79, 0}, {Voice::Flute, 72, 108, .54, .95, 7}};
   switch (voice) {
     case Voice::ChamberStrings: return chamber;
     case Voice::PizzStrings: return pizzicato;
@@ -366,6 +388,10 @@ std::span<const Seat> ensemble(Voice voice) {
     case Voice::LowBrass: return brass;
     case Voice::MandolinTrio: return trio;
     case Voice::Mallets: return mallets;
+    case Voice::LowStrings: return lowStrings;
+    case Voice::HornWinds: return hornWinds;
+    case Voice::FluteHarp: return fluteHarp;
+    case Voice::FluteViolins: return fluteViolins;
     default: return {};
   }
 }
@@ -458,11 +484,22 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
         return count>0;
       }
       if (modeled(voice)) {
-        const auto body=modelRoot(voice,pitch,p.player);
+        auto body=modelRoot(voice,pitch,p.player);
         if (!body) return false;
-        const Recording source{voice,body->midi,0,static_cast<int>(body->samples.size()),body->samples.data()};
+        Recording source{voice,body->midi,0,static_cast<int>(body->samples.size()),body->samples.data()};
+        // A transposed pluck or strike can run out of samples before the
+        // written release. Render the same player for longer, never loop it.
+        if (arranged && !drums && envelope(voice).swell==0 &&
+            length*sampleStride(source,pitch,a4,sampleRate)>source.frames-takeOffset(source,variation,false)) {
+          body=modelRoot(voice,pitch,p.player,true);
+          if (!body) return false;
+          source={voice,body->midi,0,static_cast<int>(body->samples.size()),body->samples.data()};
+          // Mallet voices may stop before the shared render buffer ends.
+          // Release at the end of the sound instead of fading silent padding.
+          while (source.frames>1 && !source.synthesized[source.frames-1]) --source.frames;
+        }
         const int count=playNote(out,source,drums ? body->midi : pitch,drums ? 440. : a4,
-                                 p.touch,start,length,gain,arranged,variation);
+                                 p.touch,start,length,gain,arranged,variation,body->dampSeconds);
         if (count) rendered=std::max(rendered,start+count);
         return count>0;
       }

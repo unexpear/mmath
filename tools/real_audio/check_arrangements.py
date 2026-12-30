@@ -72,6 +72,7 @@ def main():
         render(scores / "River-Suite.mmusic", "River-Suite", 84, 24, 64)
         render(scores / "Six-Lanterns.mmusic", "Six-Lanterns", 132, 6, 20)
         render(scores / "Harbor-Lights.mmusic", "Harbor-Lights", 120, 32, 80)
+        render(scores / "First-Frost.mmusic", "First-Frost", 96, 8, 20)
 
         # One event on the final eighth of every bar, all on the last track.
         full = work / "long.mmusic"

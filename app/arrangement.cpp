@@ -56,13 +56,13 @@ NoteTiming noteTiming(const Arrangement& score, int track, int tick, int end, in
 bool Arrangement::carriesInto(int track, int start, int tick) const {
   if (bpm<48 || bpm>200 || bars<1 || bars>maxBars || track<0 || track>=tracks() ||
       start<0 || start>=tick || tick>=beatCount()*2 ||
-      tick-start>=2*maxLength || !parts[track].at(start).root) return false;
+      tick-start>2*maxLength || !parts[track].at(start).root) return false;
   const int end=parts[track].endTick(start,beatCount()*2);
-  if (end<=tick) return false;
+  if (end<tick) return false;
   constexpr int rate=48000;
   const auto timing=noteTiming(*this,track,start,end,rate);
   // Both the first frame of the passage and the last of the note fade to zero.
-  return timing.start+timing.length>frameAt(*this,tick,rate)+2;
+  return timing.start+std::min(timing.length,10*rate)>frameAt(*this,tick,rate)+2;
 }
 
 bool Arrangement::valid() const {
@@ -178,6 +178,18 @@ bool Arrangement::rampTouch(int from, int count, int start, int finish, int part
   return true;
 }
 
+bool Arrangement::setStyle(int from, int count, int style, int part) {
+  if (!validSelection(*this,from,count,part) || style<0 || style>=int(std::size(styles))) return false;
+  for (int i=0; i<tracks(); ++i) {
+    if (part!=-1 && i!=part) continue;
+    for (int t=8*from; t<8*(from+count); ++t) {
+      auto& cell=parts[i].at(t);
+      if (cell.root && (!rolledChord(style) || cell.chord>=0)) cell.style=style;
+    }
+  }
+  return true;
+}
+
 Arrangement exampleArrangement() {
   Arrangement song;
   auto& lead=song.parts[0]; auto& harmony=song.parts[1];
@@ -207,17 +219,22 @@ Arrangement exampleArrangement() {
 // V3 stores model settings and automatic pairs. Prefixing the stable recorded
 // name keeps a legacy recording distinct from an automatic part on reload.
 // V4 retains V3's track layout with larger bounds and new ensemble names.
+// V5 adds note contours, rolled chords and four more ensemble names.
 namespace {
 constexpr int oldTracks=24, oldBars=64, oldTicks=8*oldBars;
-bool needsVersion4(const Arrangement& score) {
-  if (score.tracks()>oldTracks || score.bars>oldBars) return true;
+int scoreVersion(const Arrangement& score) {
+  int version=score.tracks()>oldTracks || score.bars>oldBars ? 4 : 2;
   for (const auto& part : score.parts) {
-    if (part.voice>=Voice::ChamberStrings) return true;
+    if (part.voice>Voice::Mallets) return 5;
+    if (part.voice>=Voice::ChamberStrings) version=4;
+    if (part.automatic || modeled(part.voice) || !part.player.empty()) version=std::max(version,3);
     // Shortening playback hides later material but must never discard it.
-    for (int t=oldTicks; t<2*maxBeats; ++t)
-      if (part.at(t)!=Beat{}) return true;
+    for (int t=0; t<2*maxBeats; ++t) {
+      if (part.at(t).style>Tremolo) return 5;
+      if (t>=oldTicks && part.at(t)!=Beat{}) version=4;
+    }
   }
-  return false;
+  return version;
 }
 }  // namespace
 
@@ -226,11 +243,9 @@ bool saveArrangement(const Arrangement& score, const std::string& path) {
   if (!score.valid() || !file.prepare(path)) return false;
   std::ofstream out(file.path());
   out.imbue(std::locale::classic());
-  const bool extended=needsVersion4(score);
-  const bool models=extended || std::any_of(score.parts.begin(),score.parts.end(),[](const auto& p){
-    return p.automatic || modeled(p.voice) || !p.player.empty();
-  });
-  out << (extended ? "MMathEn-4 " : models ? "MMathEn-3 " : "MMathEn-2 ") << score.bpm << ' ' << score.bars << ' ' << score.solo << ' '
+  const int version=scoreVersion(score);
+  const bool models=version>=3;
+  out << "MMathEn-" << version << ' ' << score.bpm << ' ' << score.bars << ' ' << score.solo << ' '
       << score.tracks() << ' ' << score.humanize << ' ' << score.hall << '\n';
   for (const auto& part : score.parts) {
     int count = 0;
@@ -264,7 +279,8 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
   std::string name;
   if (!(in >> name >> score.bpm >> score.bars >> score.solo)) return {};
   const bool legacy = name=="MMathEn-1";
-  const bool extended = name=="MMathEn-4";
+  const bool expressive = name=="MMathEn-5";
+  const bool extended = expressive || name=="MMathEn-4";
   const bool models = extended || name=="MMathEn-3";
   const int tickLimit=extended ? 2*maxBeats : oldTicks;
   if (!extended && (bytes>512*1024 || score.bars>oldBars)) return {};
@@ -284,7 +300,7 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
     }
     const auto* item = std::find_if(std::begin(voices), std::end(voices),
                                     [&](auto v) { return name == v.name; });
-    if (item == std::end(voices)) return {};
+    if (item == std::end(voices) || (!expressive && item->voice>Voice::Mallets)) return {};
     part.voice = item->voice;
     int count = 16;
     if (!legacy && (!(in >> count) || count<0 || count>tickLimit)) return {};
@@ -305,6 +321,7 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
       auto& b=part.at(tick);
       if (!(in >> b.root >> b.chord >> b.length >> b.touch)) return {};
       if (legacy ? b.length<1 || b.length>4 : !(in >> b.style)) return {};
+      if (!expressive && b.style>Tremolo) return {};
     }
   }
   in >> std::ws;
@@ -366,12 +383,54 @@ bool addHall(WavData& mix, int amount, const std::atomic<bool>& cancel) {
   return true;
 }
 
+// A soft part of a bowed or blown note loses upper partials as well as
+// volume. Follow the gesture with a high shelf above the note's fundamental.
+// The recorded attack and natural decay still define the ends of the sound.
+void shapeNote(std::vector<double>& pcm, int style, double hz, int rate) {
+  if (pcm.empty()) return;
+  const double split=std::min(.4*rate,1000.+hz);
+  const double alpha=1-std::exp(-2*std::numbers::pi*split/rate);
+  const double duration=static_cast<double>(pcm.size());
+  double low=0;
+  for (std::size_t i=0;i<pcm.size();++i) {
+    const double t=static_cast<double>(i)/duration;
+    // Reach full pressure before the release, with more time for the rise
+    // than for the taper on a swell. Smooth both ends of each transition.
+    double x=style==Swell ? std::min(t/.58,(1-t)/.42)
+                          : std::min(1.,(style==Crescendo ? t : 1-t)/.84);
+    const double pressure=x*x*(3-2*x);
+    low+=alpha*(pcm[i]-low);
+    const double body=.24+.76*pressure;
+    const double brightness=.35+.65*pressure;
+    pcm[i]=body*(low+brightness*(pcm[i]-low));
+  }
+  pcm.back()=0;
+}
+
+// Strike the tones in pitch order and let them ring together to a common
+// release. A lighter hand spreads the chord a little further across the beat.
+std::vector<double> rollChord(std::vector<int> keys, int style, const Performance& p,
+                              double a4, int rate, int frames, int take) {
+  if (style==RollDown) std::reverse(keys.begin(),keys.end());
+  const double spacing=std::min(rate*(.046-.022*p.touch), .45*frames/(keys.size()-1));
+  const double gain=1/std::sqrt(double(keys.size()));
+  std::vector<double> mix;
+  for (std::size_t i=0;i<keys.size();++i) {
+    const int offset=static_cast<int>(std::lround(spacing*i));
+    const auto tone=performanceNote({keys[i]},a4,rate,p,frames-offset,take);
+    if (tone.samples.empty()) return {};
+    mix.resize(std::max(mix.size(),offset+tone.samples.size()));
+    for (std::size_t j=0;j<tone.samples.size();++j) mix[offset+j]+=gain*tone.samples[j];
+  }
+  return mix;
+}
+
 struct NoteCache {
-  using Key=std::tuple<int,int,int,int,int>;
+  using Key=std::tuple<int,int,int,int,int,int>;
   std::map<Key,std::vector<double>> notes;
   std::size_t bytes=0;
   const std::vector<double>& get(const Part& part, Beat beat, int frames, int take, double a4, int rate) {
-    const Key key{beat.root,beat.chord,beat.touch,frames,take};
+    const Key key{beat.root,beat.chord,beat.touch,frames,take,beat.style};
     if (auto it=notes.find(key); it!=notes.end()) return it->second;
     // Bound history for large projects. Keeping only one part at a time
     // also makes the cache independent of other tracks' mix settings.
@@ -379,9 +438,14 @@ struct NoteCache {
     Performance performance{part.voice,beat.touch*.01f};
     performance.automatic=part.automatic;
     if (modeled(part.voice)) performance.player=part.player;
-    auto wav=performanceNote(beatNotes(beat),a4,rate,performance,frames,take);
-    bytes+=wav.samples.capacity()*sizeof(double);
-    return notes.emplace(key,std::move(wav.samples)).first->second;
+    auto keys=beatNotes(beat);
+    auto pcm=rolledChord(beat.style) && keys.size()>1 ?
+      rollChord(std::move(keys),beat.style,performance,a4,rate,frames,take) :
+      performanceNote(keys,a4,rate,performance,frames,take).samples;
+    if (beat.style==Swell || beat.style==Crescendo || beat.style==Diminuendo)
+      shapeNote(pcm,beat.style,tuner::frequency(beat.root,a4),rate);
+    bytes+=pcm.capacity()*sizeof(double);
+    return notes.emplace(key,std::move(pcm)).first->second;
   }
 };
 }  // namespace
@@ -401,6 +465,7 @@ WavData renderArrangement(const Arrangement& score, double a4, int rate,
   }
   const int origin=frameAt(score,first,rate);
   const int frames=frameAt(score,last,rate)-origin;
+  const int scoreEnd=frameAt(score,score.beatCount()*2,rate)-origin;
   WavData mix;
   mix.rate=SampleRateHz{double(rate)};
   mix.channels=2;
@@ -424,7 +489,7 @@ WavData renderArrangement(const Arrangement& score, double a4, int rate,
       auto cell=part.at(t);
       if (!cell.root) continue;
       const int end=part.endTick(t,score.beatCount()*2);
-      if (end<=first) continue;
+      if (end<first) continue; // The previous attack can overlap the downbeat.
       // Repeatable differences in entrance, take and emphasis. Soloing,
       // looping or exporting uses the same performance for each player.
       const auto [phase,entry,span,duration]=noteTiming(score,p,t,end,rate);
@@ -437,12 +502,14 @@ WavData renderArrangement(const Arrangement& score, double a4, int rate,
         const int offset=start+static_cast<int>(std::lround(double(span)*n/attacks));
         int length=duration;
         if (tremolo) length=std::min(span-span*n/attacks,span/attacks+rate/20);
-        length=std::min({length,rate*10,frames-offset});
-        if (length<2 || offset+length<=0) continue;
+        // A rehearsal range is a window onto the performance. Shortening
+        // the note here would move the swell and release, even change Auto.
+        length=std::min({length,rate*10,scoreEnd-offset});
+        if (length<3 || offset>=frames || offset+length<=0) continue;
         const int take=(score.humanize || tremolo) && part.voice!=Voice::Sine ? (phase+n*3)%8+1 : 0;
         const auto& samples=cache.get(part,cell,length,take,a4,rate);
         if (samples.empty()) return {};
-        const int count=std::min(length,static_cast<int>(samples.size()));
+        const int count=std::min(frames-offset,static_cast<int>(samples.size()));
         const double emphasis=(cell.style==Accent ? 1.20 : 1.0) * (n%2 ? .84 : 1.0) *
                               (1+feel*(phase%9-4)*.018);
         for (int j=std::max(0,-offset); j<count; ++j) {

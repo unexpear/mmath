@@ -8,6 +8,7 @@ namespace app::music {
 struct ModelRoot {
   int midi;
   double peak = 0; // original units, before gain matching
+  double dampSeconds = 0; // plucked player's release at the written note end
   std::vector<double> samples;
 };
 

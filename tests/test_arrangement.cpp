@@ -383,6 +383,143 @@ TEST_CASE("Passage controls follow the performed duration across a bar line", "[
   check(7,false);  // 40% of one beat ends before the next eighth.
 }
 
+TEST_CASE("Holds, swells and delayed releases keep their position in a passage", "[arrange][passage]") {
+  Arrangement s;
+  s.parts.resize(1);
+  s.bars=3;
+  s.bpm=120;
+  auto& p=s.parts.front();
+  p.level=35;
+  // Keep well below the limiter. Ignore the ten millisecond loop fades.
+  for (const int rate : {16000,44100}) {
+    const int bar=2*rate;
+    for (int style : {Natural,Swell,Crescendo,Diminuendo}) {
+      CAPTURE(rate,style);
+      p.voice=Voice::HornWinds;
+      p.at(0)={57,-1,8,80,style};
+      const auto whole=renderArrangement(s,440,rate,running);
+      REQUIRE(whole.frames==3u*bar);
+      for (int i : {0,1}) {
+        const auto passage=renderArrangement(s,440,rate,running,{i,i+1});
+        REQUIRE(passage.frames==static_cast<std::size_t>(bar));
+        const int edge=2*(rate/100);
+        CHECK(std::equal(passage.samples.begin()+edge,passage.samples.end()-edge,
+                         whole.samples.begin()+2*i*bar+edge));
+      }
+    }
+  }
+  p.at(0)={};
+  p.voice=Voice::Sine;
+  p.at(7)={61,-1,0};
+  s.humanize=100;
+  CHECK(s.carriesInto(0,7,8));
+  const auto tail=renderArrangement(s,440,48000,running,{1,2});
+  REQUIRE(tail.frames==96000);
+  CHECK(std::all_of(tail.samples.begin()+1440,tail.samples.end(),[](double v){return v==0;}));
+  s.humanize=0;
+  p.at(7)={};
+  p.at(0)={55,-1,8,75,Legato};
+  p.at(16)={60};
+  REQUIRE(s.carriesInto(0,0,16));
+  const auto full=renderArrangement(s,440,16000,running);
+  const auto last=renderArrangement(s,440,16000,running,{2,3});
+  REQUIRE(last.frames==32000);
+  REQUIRE(full.frames==96000);
+  CHECK(std::equal(last.samples.begin()+320,last.samples.begin()+3200,full.samples.begin()+128320));
+}
+
+TEST_CASE("Note dynamics follow the hold and share a cache with ordinary notes", "[arrange][expression]") {
+  Arrangement s;
+  s.parts.resize(1);
+  s.bpm=120;
+  auto& p=s.parts.front();
+  p.voice=Voice::Sine;
+  for (int i=0;i<4;++i) p.at(8*i)={69,-1,4,75,std::array{Natural,Swell,Crescendo,Diminuendo}[i]};
+  const auto mix=renderArrangement(s,440,16000,running);
+  REQUIRE(mix.frames==128000);
+  const auto energy=[&](int bar,int startMs) {
+    const auto begin=mix.samples.begin()+bar*64000+startMs*32;
+    return std::inner_product(begin,begin+3200,begin,0.);
+  };
+  CHECK(energy(1,1100)>.93*energy(0,1100));
+  CHECK(energy(1,1100)>6*energy(1,100));
+  CHECK(energy(1,1100)>6*energy(1,1700));
+  CHECK(energy(2,1700)>8*energy(2,100));
+  CHECK(energy(3,100)>8*energy(3,1700));
+  CHECK(mix.samples==renderArrangement(s,440,16000,running).samples);
+}
+
+TEST_CASE("Rolled chords start on the requested edge and finish together", "[arrange][expression]") {
+  Arrangement s;
+  s.parts.resize(1);
+  s.bpm=120; s.bars=1;
+  auto& p=s.parts.front();
+  p.voice=Voice::Harp;
+  auto& cell=p.at(0);
+  cell={60,0,1,70};
+  const auto plain=renderArrangement(s,440,24000,running);
+  for (int style : {RollUp,RollDown}) {
+    cell.style=style;
+    const auto rolled=renderArrangement(s,440,24000,running);
+    REQUIRE(rolled.frames==48000);
+    CHECK(plain.samples!=rolled.samples);
+    const int pitch=style==RollUp ? 60 : 67;
+    const auto lead=performanceNote({pitch},440,24000,{Voice::Harp,.7f},12000,0);
+    REQUIRE(lead.frames>500);
+    const double gain=.80*std::sqrt(.5/3);
+    double error=0, peak=0;
+    for (int i=0;i<500;++i) {
+      error=std::max(error,std::abs(rolled.samples[2*i]-gain*lead.samples[i]));
+      peak=std::max(peak,std::abs(rolled.samples[2*i]));
+    }
+    CHECK(peak>.001);
+    CHECK(error<1e-7);
+    CHECK(std::all_of(rolled.samples.begin()+24000,rolled.samples.end(),[](double v){return v==0;}));
+  }
+}
+
+TEST_CASE("Passage style edits preserve rests, neighboring bars and older score formats", "[arrange][passage]") {
+  Arrangement s;
+  s.parts[0].at(7)={60,0,1,70,Accent};
+  s.parts[0].at(8)={60,0,1,70,Accent};
+  s.parts[0].at(9)={62,-1,1,45,Legato};
+  s.parts[0].at(10).touch=25;
+  s.parts[1].at(15)={64,1,2};
+  auto expected=s;
+  CHECK_FALSE(s.setStyle(0,1,-1));
+  CHECK_FALSE(s.setStyle(3,2,RollUp));
+  CHECK_FALSE(s.setStyle(0,1,Swell,4));
+  CHECK_FALSE(s.setStyle(1,2,int(std::size(styles))));
+  REQUIRE(s.setStyle(1,1,RollDown));
+  expected.parts[0].at(8).style=expected.parts[1].at(15).style=RollDown;
+  CHECK(s==expected);
+  REQUIRE(s.setStyle(1,1,Swell,0));
+  expected.parts[0].at(8).style=expected.parts[0].at(9).style=Swell;
+  CHECK(s==expected);
+  const std::string file="test-expressive-passage.mmusic";
+  REQUIRE_FALSE(fs::exists(file));
+  auto check=[&](const char* format) {
+    REQUIRE(saveArrangement(s,file));
+    std::string version;
+    std::ifstream(file)>>version;
+    CHECK(version==format);
+    CHECK(openArrangement(file)==s);
+  };
+  s.bars=1;
+  check("MMathEn-5"); // hidden expressive attacks
+  s.bars=4;
+  REQUIRE(s.setStyle(1,1,Natural));
+  check("MMathEn-2");
+  s.parts[0].voice=Voice::FluteHarp;
+  check("MMathEn-5");
+  for (auto header : {"MMathEn-4","MMathEn-5"}) {
+    const int invalid=header==std::string("MMathEn-4") ? int(Swell) : int(std::size(styles));
+    std::ofstream(file)<<header<<" 120 1 -1 1 0 0\n\"Grand piano\" 80 0 0 1 0\n1 60 -1 4 90 "<<invalid<<"\n";
+    CHECK_FALSE(openArrangement(file));
+  }
+  CHECK(fs::remove(file));
+}
+
 TEST_CASE("Articulations change the performance and reverberation decays in the rests", "[arrange]") {
   Arrangement s;
   s.bars=1;

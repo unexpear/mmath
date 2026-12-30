@@ -69,6 +69,19 @@ At the end of the piece, increase the bar count to keep writing.
   the instruments and mix settings. **Blank** starts over with one
   piano track. **Ctrl+Z** restores the previous score.
 
+### Make a held note grow or fade
+
+Set **Sound** to **Horn and winds**, choose a note near middle C and set
+**Beats** to 4. Choose **Swell** under **Style** and click **Hear**. The
+note builds to a brighter sound, then softens. Try **Crescendo** to build
+through the hold or **Diminuendo** to start strong and ease off. **Touch**
+sets the strength of the loudest part. Plucked strings still decay naturally.
+
+For a harp or piano chord, choose a chord under **Voicing** and select
+**Roll up** or **Roll down**. The notes enter from low to high or high
+to low and ring together. Lower **Touch** for a slower roll. A single
+note keeps its regular attack.
+
 ## Add parts and rehearse
 
 The arranger accepts 1 to 48 tracks and 1 to 128 bars of 4/4 at 48 to
@@ -115,8 +128,11 @@ tracks, even muted ones. Only notes starting inside the range change.
   at 40% and **Last touch** at 90% for a crescendo. Reverse the values
   for a diminuendo. Simultaneous attacks share the same touch. A single
   attack uses the first value. Track levels, notes and styles stay intact.
+- **Set style** replaces the style of each note starting in the passage.
+  Try **Swell** on the low strings or **Roll up** on the harp. Rolls leave
+  single notes alone. Choose **Natural** to clear the articulation.
 
-Choose **Apply transpose** or **Apply dynamics**, then press **Space**
+Choose **Apply transpose**, **Apply dynamics** or **Apply style**, then press **Space**
 to listen. **Ctrl+Z** undoes the whole edit.
 
 **Go to bar** and the page buttons move around the piece. **Follow**
@@ -126,7 +142,14 @@ bring it back, even after saving and reopening the file.
 
 ### Explore the examples
 
-Open **Six-Lanterns.mmusic** to hear the small ensembles. Each takes
+Open **First-Frost.mmusic** to hear four of the ten small ensembles.
+In bar 1 the flute holds the note after the harp attack. Low strings
+enter in bar 2, horn and winds in bar 5, then flute and violins in bar 9.
+Solo the concert harp to hear the rising and falling rolls. Compare a
+long note on the modeled harp with a short one, then change **Mute speed**
+in **Edit player** and apply it with **Use on track**.
+
+Open **Six-Lanterns.mmusic** to hear the other six groups. Each takes
 two bars alone, starting with chamber strings, then double reeds,
 pizzicato strings, low brass, mandolin trio and mallet ensemble. All six
 play together from bar 13. Choose them under **Sound** in Arrange or
@@ -224,12 +247,19 @@ mmathen --players ./players.txt --builder-load "cello:Warm"
 
 Keep both the score and the WAV if you want to edit the music later.
 Open a score with **Open score**, **Arrange → Open** or drag it onto the
-window. Versions 1 through 4 open in this build. New ensembles, more than
-24 tracks, or any music beyond bar 64 require version 4. This includes
-later notes hidden by shortening the score. Other scores use version 3
-for Auto, modeled parts or saved player settings, and version 2 otherwise.
-Revision 12 cannot open version 4. Save under a new name if you want
-to keep a copy for an older app.
+window. This build opens versions 1 through 5. Save under a new name
+to keep a copy for an older app. The app checks hidden edits too.
+
+| Score contains | Earliest format used when saving |
+|---|---|
+| Low strings, Horn and winds, Flute and harp, Flute and violins, a note swell, crescendo, diminuendo or rolled chord | Version 5, newer than revision 13 |
+| Other small ensembles, more than 24 tracks or edits beyond bar 64 | Version 4 |
+| Auto, a modeled voice or saved player settings | Version 3 |
+| Earlier recorded sounds and standard note styles | Version 2 |
+
+**Shape dynamics** writes touch values across different notes. It works
+in earlier formats. **Set style → Crescendo** changes the sound during
+each note and needs version 5.
 
 Drop one file at a time. If the current score has unsaved changes, choose
 **Save and open** to save your draft first. **Cancel** keeps you in the

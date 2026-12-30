@@ -7,8 +7,12 @@
 
 namespace app::music {
 inline constexpr int maxParts = 48, maxBars = 128, maxBeats = 4*maxBars, maxLength = 8;
-enum Articulation { Natural, Legato, Staccato, Accent, Tremolo };
-inline constexpr const char* styles[] = {"Natural", "Legato", "Staccato", "Accent", "Tremolo"};
+// Stored as numbers in score files. Append new styles after the existing ones.
+enum Articulation { Natural, Legato, Staccato, Accent, Tremolo,
+                    Swell, Crescendo, Diminuendo, RollUp, RollDown };
+inline constexpr const char* styles[] = {"Natural", "Legato", "Staccato", "Accent", "Tremolo",
+                                         "Swell", "Crescendo", "Diminuendo", "Roll up", "Roll down"};
+constexpr bool rolledChord(int style) { return style==RollUp || style==RollDown; }
 
 struct Beat {
   int root = 0;        // MIDI, zero for rest
@@ -59,6 +63,7 @@ struct Arrangement {
   // transposition if even one chord would leave the keyboard.
   bool transposeBars(int from, int count, int semitones, int part = -1);
   bool rampTouch(int from, int count, int start, int finish, int part = -1);
+  bool setStyle(int from, int count, int style, int part = -1);
 };
 
 Arrangement exampleArrangement();

@@ -56,7 +56,7 @@ part. Section levels apply to this combined sound only.
 
 ## Small ensembles
 
-These six sounds combine existing recordings. Choose one under **Sound**
+These ten sounds combine existing recordings. Choose one under **Sound**
 in Arrange or Music & tuner. Each note in a chord gets its own voicing.
 
 | Sound | Recordings | Try it |
@@ -67,6 +67,10 @@ in Arrange or Music & tuner. Each note in a chord gets its own voicing.
 | Low brass | Tuba, tenor trombone and French horn | Play a soft chord around G2, then repeat it with an accent for more trombone. |
 | Mandolin trio | Mandola, Celtic Oval mandolin and A-50 mandolin | Strum above G3 to hear the three separate picks. |
 | Mallet ensemble | Marimba, xylophone and glockenspiel | Play an ascending line from C4 to C6 to add wood and then bell attacks. |
+| Low strings | Bowed double bass and cello section | Play D3, then C4. The bass moves from unison to the octave below the cellos. |
+| Horn and winds | Bassoon, French horn and clarinet | Repeat a chord around A3. A firmer touch brings the horn forward. |
+| Flute and harp | Concert harp and flute | Hold A4. The harp speaks first and fades away while the flute continues. Accents bring out the pluck. |
+| Flute and violins | Violin section and flute | Climb from G4 to C5. The flute starts an octave above the violins and joins them in unison. |
 
 The parts enter up to 12 ms apart. Short notes bring the attacks closer
 together. Near a player's register limit, that instrument fades from

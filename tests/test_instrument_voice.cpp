@@ -160,7 +160,8 @@ TEST_CASE("Orchestra balance sums independent sections across registers", "[desk
 TEST_CASE("Small ensembles keep short notes audible across registers and react to touch", "[voices][ensemble]") {
   constexpr int rate = 24000, frames = rate/10;
   for (auto voice : {Voice::ChamberStrings, Voice::PizzStrings, Voice::DoubleReeds,
-                     Voice::LowBrass, Voice::MandolinTrio, Voice::Mallets}) {
+                     Voice::LowBrass, Voice::MandolinTrio, Voice::Mallets,
+                     Voice::LowStrings, Voice::HornWinds, Voice::FluteHarp, Voice::FluteViolins}) {
     CHECK_FALSE(modeled(voice));
     CHECK_FALSE(voicePair(voice));
     for (int midi : {28,43,55,60,68,79,96}) {
@@ -211,13 +212,36 @@ TEST_CASE("Double reeds support the bassoon at the octave, then in unison", "[vo
   }
 }
 
+TEST_CASE("Flute and harp keep the pluck separate from the held wind", "[voices][ensemble]") {
+  constexpr int rate=24000, frames=rate*4, delay=rate*9/1000;
+  // At A4 both players sound at the written pitch. The first 9 ms
+  // contain only harp. After three seconds only the flute is left.
+  double ratio=0;
+  for (float touch : {0.f,1.f}) {
+    const auto duo=performanceNote({69},440,rate,{Voice::FluteHarp,touch},frames,0);
+    const auto harp=performanceNote({69},440,rate,{Voice::Harp,touch},frames,0);
+    const auto flute=performanceNote({69},440,rate,{Voice::Flute,touch},frames-delay,0);
+    REQUIRE(duo.frames==frames);
+    REQUIRE(flute.frames==frames-delay);
+    REQUIRE(harp.frames>delay);
+    REQUIRE(harp.frames<rate*3);
+    const auto pluck=energy(duo,0,delay)/energy(harp,0,delay);
+    const auto wind=energy(duo,3*rate,frames)/energy(flute,3*rate-delay,frames-delay);
+    CHECK(pluck>.1);
+    CHECK(wind>.1);
+    CHECK(pluck/wind>ratio);
+    ratio=pluck/wind;
+  }
+}
+
 TEST_CASE("Bows, winds and brass sustain a whole ten-second phrase without gaps", "[desktop-tuner][voices]") {
   constexpr int rate = 24000, frames = 10 * rate;
   for (auto voice : {Voice::Violin, Voice::Violins, Voice::Viola, Voice::Cello, Voice::DoubleBass,
                      Voice::Piccolo, Voice::Flute, Voice::Oboe, Voice::Clarinet, Voice::Bassoon,
                      Voice::Trumpet, Voice::Horn, Voice::Trombone, Voice::Tuba, Voice::Strings,
                      Voice::Woodwinds, Voice::Brass, Voice::Orchestra,
-                     Voice::ChamberStrings, Voice::DoubleReeds, Voice::LowBrass}) {
+                     Voice::ChamberStrings, Voice::DoubleReeds, Voice::LowBrass,
+                     Voice::LowStrings, Voice::HornWinds, Voice::FluteHarp, Voice::FluteViolins}) {
     CAPTURE(static_cast<int>(voice));
     const int midi = voice == Voice::Piccolo ? 84 : voice == Voice::DoubleBass ? 40 : 60;
     const auto w = performanceNote({midi},442,rate,{voice},frames,3);
@@ -301,6 +325,30 @@ TEST_CASE("Arranged reference notes preserve tuning and reject invalid requests"
   for (int variation : {-1,9})
     CHECK(performanceNote({60,64,67},440,rate,{Voice::Strings},frames,variation).samples.empty());
 }
+TEST_CASE("Short arranged plucks use the player's damper at the written release", "[voices][models]") {
+  for (auto voice : {Voice::ModelHarp,Voice::ModelHarpsichord,Voice::ModelGuitar,
+                     Voice::ModelElectricGuitar,Voice::ModelPizzBass}) {
+    CAPTURE(int(voice));
+    Performance p{voice};
+    const auto play=[&] {
+      return performanceNote({voice==Voice::ModelPizzBass ? 43 : 60},440,24000,p,12000,0);
+    };
+    const auto normal=play();
+    p.player={{"fingerDampSec",.003}};
+    const auto quick=play();
+    p.player={{"fingerDampSec",.15}};
+    const auto slow=play();
+    REQUIRE(normal.frames==12000);
+    REQUIRE(quick.frames==12000);
+    REQUIRE(slow.frames==12000);
+    CHECK(std::equal(quick.samples.begin(),quick.samples.begin()+8000,slow.samples.begin()));
+    CHECK(energy(quick,10800,12000)>energy(normal,10800,12000));
+    CHECK(energy(normal,10800,12000)>energy(slow,10800,12000));
+    CHECK(quick.samples.back()==0);
+    CHECK(slow.samples.back()==0);
+  }
+}
+
 TEST_CASE("Modeled notes retune cached roots and distinguish kit keys", "[desktop-tuner][voices][models]") {
   const Performance harp{Voice::ModelHarp};
   for (double a4 : {430.,450.}) {
@@ -393,5 +441,28 @@ TEST_CASE("Automatic plucks preserve recorded tails and low rate kit hits are un
     REQUIRE(high.frames>500);
     CHECK(energy(high,0,500)>1e-10);
   }
+}
+
+TEST_CASE("Explicit players let long plucks ring and end mallets at their natural release", "[voices][models]") {
+  constexpr int rate=48000;
+  Performance bass{Voice::ModelPizzBass};
+  const auto held=performanceNote({43},440,rate,bass,3*rate,0);
+  const auto preview=instrumentTones({43},440,rate,bass);
+  REQUIRE(held.frames>2*rate);
+  CHECK(held.frames<3*rate);
+  CHECK(preview.frames<rate*3/2);
+  CHECK(held.samples.back()==0);
+  CHECK(energy(held,78000,84000)>1e-8);
+  bass.player={{"velocityScale",.4}};
+  const auto soft=performanceNote({43},440,rate,bass,3*rate,0);
+  REQUIRE(soft.frames==held.frames);
+  CHECK(energy(soft,78000,84000)>1e-9);
+  CHECK(energy(soft,78000,84000)<.4*energy(held,78000,84000));
+  // Celesta stops well before the end of a three-second render buffer.
+  const auto celesta=performanceNote({72},440,rate,{Voice::ModelCelesta},3*rate,0);
+  REQUIRE(celesta.frames>rate*3/2);
+  REQUIRE(celesta.frames<2*rate);
+  CHECK(energy(celesta,static_cast<int>(celesta.frames)-4000,static_cast<int>(celesta.frames))>1e-8);
+  CHECK(celesta.samples.back()==0);
 }
 }  // namespace

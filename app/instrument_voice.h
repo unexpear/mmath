@@ -18,7 +18,8 @@ enum class Voice {
   ModelHarp, ModelHarpsichord, ModelElectricGuitar, ModelPiano, ModelGlockenspiel,
   ModelCelesta, ModelChimes, ModelHandbells, ModelSnare, ModelKit, ModelSleigh,
   ModelFlute, ModelClarinet, ModelAltoSax, ModelTrumpet, ModelTrombone,
-  ChamberStrings, PizzStrings, DoubleReeds, LowBrass, MandolinTrio, Mallets
+  ChamberStrings, PizzStrings, DoubleReeds, LowBrass, MandolinTrio, Mallets,
+  LowStrings, HornWinds, FluteHarp, FluteViolins
 };
 struct VoiceInfo { Voice voice; const char* name; };
 inline constexpr VoiceInfo voices[] = {
@@ -51,7 +52,9 @@ inline constexpr VoiceInfo voices[] = {
   {Voice::ModelTrumpet, "Model trumpet"}, {Voice::ModelTrombone, "Model trombone"},
   {Voice::ChamberStrings, "Chamber strings"}, {Voice::PizzStrings, "Pizzicato strings"},
   {Voice::DoubleReeds, "Double reeds"}, {Voice::LowBrass, "Low brass"},
-  {Voice::MandolinTrio, "Mandolin trio"}, {Voice::Mallets, "Mallet ensemble"}
+  {Voice::MandolinTrio, "Mandolin trio"}, {Voice::Mallets, "Mallet ensemble"},
+  {Voice::LowStrings, "Low strings"}, {Voice::HornWinds, "Horn and winds"},
+  {Voice::FluteHarp, "Flute and harp"}, {Voice::FluteViolins, "Flute and violins"}
 };
 
 inline constexpr Voice defaultVoice(int instrument) {

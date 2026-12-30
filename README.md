@@ -16,7 +16,10 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
 - **Write music** with **Arrange → Blank**. Set **Step entry** to
   **Beat** and click a melody on the piano. Press **Space** to listen.
   Use **Passage** to copy bars, transpose a phrase or add a crescendo.
-- **Try the six small ensembles** in [Six Lanterns](examples/arrangements/Six-Lanterns.mmusic).
+- **Shape a sustained note** in [First Frost](examples/arrangements/First-Frost.mmusic).
+  Try **Swell** on the low strings or **Roll down** on a harp chord.
+  Use **Passage → Set style** to change several bars in one edit.
+- **Try six small ensembles** in [Six Lanterns](examples/arrangements/Six-Lanterns.mmusic).
   Hear each group on its own, then listen to the combined arrangement
   from bar 13. [Harbor Lights](examples/arrangements/Harbor-Lights.mmusic)
   uses all six groups across a 32-track, 80-bar score.
@@ -37,7 +40,8 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
 
 Save a `.mmusic` score to keep editing your parts. Export a WAV for
 listening in another app. The arranger supports up to 48 tracks and
-128 bars. The new ensembles and extended scores need a version 4 reader.
+128 bars. First Frost uses version 5. Older scores keep their previous
+format when possible. Save a separate copy before editing for an older app.
 
 ![Search for step entry in the Arrange help panel](docs/images/help.png)
 

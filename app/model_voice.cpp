@@ -148,6 +148,10 @@ std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSe
   const auto rig=mmathen::makePlayer(reg.instrument,player);
   auto result=std::make_shared<ModelRoot>();
   result->midi=root;
+  if (rig.family()==mmathen::PlayerFamily::Plucked) {
+    result->dampSeconds=rig.plucked.fingerDampSec>0 ? rig.plucked.fingerDampSec :
+      mmathen::defaultValues(reg.instrument).at("fingerDampSec");
+  }
   if (!synthesize(rig,root,result->samples,longDecay) || !normalize(*result,reference)) return {};
   std::lock_guard lock(mutex);
   recent.push_front({voice,player,longDecay,result});

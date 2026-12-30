@@ -16,6 +16,10 @@ TEST_CASE("Help search recognizes workflow terms in any order and case", "[deskt
   CHECK(first("transpose semitones")==Passages);
   CHECK(first("crescendo")==Passages);
   CHECK(first("small ensembles")==Instruments);
+  CHECK(first("flute harp")==Instruments);
+  CHECK(first("rolled chord")==Notes);
+  CHECK(first("swell")==Notes);
+  CHECK(first("set style")==Passages);
   CHECK(first("no sound")==Sound);
   CHECK(first("physical model")==Builder);
   CHECK(first("auto source")==Builder);

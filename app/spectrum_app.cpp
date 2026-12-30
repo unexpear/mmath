@@ -409,7 +409,7 @@ struct App {
   std::vector<double> hist = std::vector<double>(app::precisionHistorySize(48000,app::PitchRange::Music), 0.0);
   std::size_t samplesSinceTune = 0;
   std::size_t histPos = 0;
-  double nextTune = 0.0;
+  double nextTune = 0.0, lastTuneInput = 0.0;
   PitchEstimate tune;
   double tuneLevelDb = -120.0;
 
@@ -859,7 +859,7 @@ struct App {
     tuneLevelDb = -120;
     std::fill(hist.begin(), hist.end(), 0);
     histPos = 0;
-    nextTune = 0;
+    nextTune = lastTuneInput = 0;
     samplesSinceTune = 0;
   }
 
@@ -940,20 +940,27 @@ struct App {
     // Keep the short pYIN acquisition window. Fine tracking uses a slightly
     // longer, past-only context after four consistent readings.
     samplesSinceTune += total;
-    if (now() >= nextTune && rate >= 8000.0) {
-      nextTune = now() + 1.0 / 15.0;
-      if (samplesSinceTune > 0) {
+    constexpr double tunePeriod = 1.0 / 15.0;
+    const double time = now();
+    if (total) lastTuneInput = time;
+    if (time >= nextTune && rate >= 8000.0) {
+      nextTune = time + tunePeriod;
+      const int source = e().mode.load();
+      const bool active = source == kMic || (source == kFile && e().playing.load());
+      const bool fresh = samplesSinceTune > 0;
+      if (fresh) {
         std::vector<double> frame(hist.size());
         for (std::size_t i = 0; i < hist.size(); ++i) frame[i] = hist[(histPos + i) % hist.size()];
         tune = streamingTuner.process(frame, rate,tunerPanel.pitchRange());
         tuneLevelDb = streamingTuner.levelDb;
-      } else {
-        // A repeated stale buffer must never complete calibration.
+      } else if (!active || time - lastTuneInput >= 2 * tunePeriod) {
+        // Allow one late callback. Real silence still goes through the detector.
         streamingTuner.reset(); tune = {}; tuneLevelDb = -120;
       }
       samplesSinceTune = 0;
-      if (e().mode.load() == kMic && !e().previewing.load())
-        tunerPanel.calibration.observe(tune.frequencyHz,tune.voiced,tuneLevelDb);
+      if (source == kMic && !e().previewing.load())
+        // A held display value must never complete calibration.
+        tunerPanel.calibration.observe(tune.frequencyHz, fresh && tune.voiced, tuneLevelDb);
     }
   }
 

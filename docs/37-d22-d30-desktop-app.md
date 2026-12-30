@@ -271,7 +271,9 @@ cell. Active text fields, popups and Tab navigation take priority.
 
 Try [Harbor Lights](../examples/arrangements/Harbor-Lights.mmusic) for a
 32-track orchestra across 80 bars. [Six Lanterns](../examples/arrangements/Six-Lanterns.mmusic)
-introduces the six small ensembles one at a time. [River Suite](../examples/arrangements/River-Suite.mmusic)
+introduces six small ensembles one at a time. [First Frost](../examples/arrangements/First-Frost.mmusic)
+adds low strings, horn and winds, flute and harp, and flute and violins.
+[River Suite](../examples/arrangements/River-Suite.mmusic)
 is a three-minute piece with 24 tracks and 64 bars. Open the score or
 drop it on the app. For shorter examples, try
 [First Light](../examples/arrangements/First-Light.mmusic) or
@@ -322,6 +324,12 @@ Mandolin A-50 in bars 9–16 of Northwind. Bowed strings, winds and brass
 can sustain for up to ten seconds. Plucks, piano and percussion retain
 their recorded decay.
 
+**Swell**, **Crescendo** and **Diminuendo** vary level and upper partials
+within one note. **Roll up** and **Roll down** spread a chord in pitch
+order, with a wider spread at a lighter touch. In **Passage → Set style**
+you can apply any articulation to a whole range. Rolls skip single notes.
+Use **Shape dynamics** to vary touch from attack to attack.
+
 Raise **Humanize** to vary entrances, tone and emphasis. The variations
 repeat on each playback and export. **Hall** adds stereo reflections.
 Set it to zero for a dry mix.
@@ -335,12 +343,15 @@ from the selected bar. Press **Stop** or Space to end playback. An
 underlying recording resumes after the mix. Press **Play mix** again to
 hear edits made during playback.
 
-**Save** uses version 4 for new ensembles, more than 24 parts or bars
+**Save** uses version 5 for the four ensembles featured in First Frost
+and the five new note styles. It keeps version 4's layout and size limit.
+Revision 13 can open scores up to version 4. The six ensembles introduced
+in Six Lanterns use version 4, as do scores with more than 24 parts or bars
 beyond 64, including hidden edits. Version 4 supports 48 tracks and 1,024
 eighth notes per track. The size limit is 2 MiB. Versions 1–3 still open
 with their original bounds. Smaller scores using earlier voices keep
 version 3 for automatic parts, models and saved player settings, and
-version 2 otherwise. Each version 3 or 4 track includes a field count after its event count, followed by
+version 2 otherwise. Each track in versions 3 through 5 includes a field count after its event count, followed by
 quoted player keys and numeric values. An automatic part prefixes the
 recording name with `Auto `. Existing names keep their original meaning.
 Player settings stay with the track while comparing sources and take
