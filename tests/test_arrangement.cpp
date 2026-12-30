@@ -520,6 +520,190 @@ TEST_CASE("Passage style edits preserve rests, neighboring bars and older score 
   CHECK(fs::remove(file));
 }
 
+TEST_CASE("Tempo changes move the whole ensemble and its playback cursor together", "[arrange][tempo]") {
+  Arrangement s;
+  s.bpm=120;
+  s.bars=3;
+  auto& p=s.parts[0];
+  p.voice=Voice::Sine;
+  p.at(8)={69,-1,4};
+  p.at(16)={60,-1,2};
+  REQUIRE(s.shapeTempo(1,1,60,60));
+  for (int rate : {8000,44100,48000}) {
+    const BeatGrid timing(s,rate);
+    CHECK(timing.frame[8]==2*rate);
+    CHECK(timing.frame[16]==6*rate);
+    CHECK(timing.frame[24]==8*rate);
+    CHECK(timing.tickAt(0,24,0.)==0);
+    CHECK(timing.tickAt(0,24,.5)==12);
+    CHECK(timing.tickAt(8,24,.5)==14);
+    CHECK(timing.tickAt(8,24,1.)==23);
+    const auto full=renderArrangement(s,440,rate,running);
+    REQUIRE(full.frames==std::size_t(8*rate));
+    const auto range=renderArrangement(s,440,rate,running,{1,2});
+    REQUIRE(range.frames==std::size_t(4*rate));
+    CHECK(std::equal(range.samples.begin()+rate/10,range.samples.end()-rate/10,
+                     full.samples.begin()+4*rate+rate/10));
+    const auto hit=renderArrangement(s,440,rate,running,{},nullptr,{0,8});
+    CHECK(hit.frames==range.frames);
+  }
+  const BeatGrid playing(s,48000);
+  REQUIRE(s.shapeTempo(0,3,112,66));
+  CHECK(playing.tempo[playing.tickAt(0,24,.5)]==60);
+  CHECK(playing.tempo[0]==120);
+  CHECK(s.bpmAt(0)==112);
+  CHECK(s.bpmAt(23)==66);
+  double seconds=0;
+  for (int t=0;t<24;++t) {
+    if (t) CHECK(s.bpmAt(t)<=s.bpmAt(t-1));
+    seconds+=30./s.bpmAt(t);
+  }
+  CHECK(BeatGrid(s,44100).frame[24]==std::lround(44100*seconds));
+  CHECK(renderArrangement(s,440,44100,running).frames==std::size_t(std::lround(44100*seconds)));
+}
+
+TEST_CASE("Tempo edits copy only with the full score and survive hidden bars", "[arrange][tempo]") {
+  const std::string path="test-shape-tempo.mmusic";
+  REQUIRE_FALSE(fs::exists(path));
+  Arrangement s;
+  s.bpm=105;
+  REQUIRE(s.shapeTempo(0,2,80,140));
+  const auto original=s;
+  CHECK_FALSE(s.shapeTempo(-1,1,90,124));
+  CHECK_FALSE(s.shapeTempo(0,1,0,124));
+  CHECK_FALSE(s.shapeTempo(1,0,48,200));
+  CHECK_FALSE(s.shapeTempo(0,4,95,201));
+  CHECK_FALSE(s.shapeTempo(3,2,95,123));
+  CHECK(s==original);
+  REQUIRE(s.copyBars(0,2,1,1));
+  CHECK(s.tempo==original.tempo);
+  REQUIRE(s.copyBars(0,2,1));
+  for (int i=0;i<16;++i) CHECK(s.tempo[i+8]==original.tempo[i]);
+  REQUIRE(s.shapeTempo(0,1,0,0));
+  CHECK(s.bpmAt(3)==105);
+  s.bars=1;
+  auto roundTrip=[&](const char* expected) {
+    REQUIRE(saveArrangement(s,path));
+    std::string name;
+    std::ifstream(path)>>name;
+    CHECK(name==expected);
+    CHECK(openArrangement(path)==s);
+  };
+  roundTrip("MMathEn-6");
+  s.bars=4;
+  REQUIRE(s.shapeTempo(0,4,0,0));
+  roundTrip("MMathEn-2");
+  s.parts.front().voice=Voice::FluteHarp;
+  s.parts.back().at(8)={52,-1,2,70,LetRing};
+  roundTrip("MMathEn-6");
+  s.parts.back().at(8)={};
+  roundTrip("MMathEn-5");
+  for (auto v:{Voice::FeltPiano,Voice::MutedStrings,Voice::MutedTrumpet,Voice::DampedHarp}) {
+    s.parts.back().voice=v;
+    roundTrip("MMathEn-6");
+  }
+  s.tempo.back()=201;
+  CHECK_FALSE(s.valid());
+  CHECK_FALSE(saveArrangement(s,path));
+  for (const auto* marks:{"-1","1025","1 12 47","1 1024 85","1 0 201","1 -1 105","2 2 68 2 75","1 3"}) {
+    std::ofstream(path)<<"MMathEn-6 120 1 -1 1 0 0\n"<<marks<<"\n\"Grand piano\" 80 0 0 0 0\n";
+    CHECK_FALSE(openArrangement(path));
+  }
+  std::ofstream(path)<<"MMathEn-5 120 1 -1 1 0 0\n\"Muted strings\" 80 0 0 0 0\n";
+  CHECK_FALSE(openArrangement(path));
+  std::ofstream(path)<<"MMathEn-5 120 1 -1 1 0 0\n\"Flute and harp\" 80 0 0 1 0\n0 60 -1 2 75 "<<LetRing<<"\n";
+  CHECK_FALSE(openArrangement(path));
+  CHECK(fs::remove(path));
+}
+
+TEST_CASE("Let ring overlaps the next attack but Hear isolates a single note", "[arrange][expression]") {
+  Arrangement s;
+  s.bpm=120;
+  s.bars=2;
+  auto& p=s.parts[0];
+  p.voice=Voice::FeltPiano;
+  p.at(6)={53,0,3,70,LetRing};
+  const auto isolated=renderArrangement(s,440,16000,running,{},nullptr,{0,6});
+  REQUIRE(isolated.frames==24000);
+  p.at(7)={65,-1,0,85,Staccato};
+  CHECK(p.endTick(6,16)==12);
+  CHECK(s.carriesInto(0,6,8));
+  const auto heard=renderArrangement(s,440,16000,running,{},nullptr,{0,6});
+  CHECK(heard.samples==isolated.samples);
+  const auto full=renderArrangement(s,440,16000,running);
+  const auto range=renderArrangement(s,440,16000,running,{1,2});
+  REQUIRE(full.frames==64000);
+  REQUIRE(range.frames==32000);
+  CHECK(std::equal(range.samples.begin()+320,range.samples.end(),full.samples.begin()+64320));
+  p.at(6).style=Natural;
+  CHECK_FALSE(s.carriesInto(0,6,8));
+  CHECK_FALSE(renderArrangement(s,440,16000,running,{1,2}).frames);
+}
+
+TEST_CASE("Breath leaves room and Marcato separates a strong attack from the next note", "[arrange][expression]") {
+  Arrangement s;
+  s.bpm=120;
+  s.bars=1;
+  auto& p=s.parts[0];
+  p.voice=Voice::MutedTrumpet;
+  const auto line=[&](int style) {
+    p.at(0)={64,-1,2,56,style};
+    return renderArrangement(s,440,16000,running).samples;
+  };
+  const auto natural=line(Natural), breath=line(Breath), mark=line(Marcato);
+  REQUIRE(natural.size()==64000);
+  REQUIRE(mark.size()==natural.size());
+  REQUIRE(breath.size()==natural.size());
+  const auto energy=[](const auto& v,int a,int b) {
+    return std::inner_product(v.begin()+2*a,v.begin()+2*b,v.begin()+2*a,0.);
+  };
+  CHECK(energy(natural,14000,15400)>1e-6);
+  CHECK(energy(breath,13800,16000)==0);
+  CHECK(energy(breath,4400,6000)==energy(natural,4400,6000));
+  CHECK(energy(mark,12800,16000)==0);
+  CHECK(energy(mark,200,1550)>energy(natural,200,1550));
+}
+
+TEST_CASE("Rehearsal ranges retain reflections and reject expired holds", "[arrange][passage]") {
+  Arrangement s;
+  s.bpm=120;
+  s.bars=3;
+  s.hall=60;
+  auto& p=s.parts[0];
+  p.voice=Voice::Sine;
+  p.at(7)={62,-1,0,60};
+  const BeatGrid grid(s,16000);
+  CHECK_FALSE(grid.carriesInto(s,0,7,8));
+  CHECK(grid.carriesInto(s,0,7,8,true));
+  const auto full=renderArrangement(s,440,16000,running);
+  const auto wet=renderArrangement(s,440,16000,running,{1,2});
+  REQUIRE(full.frames==96000);
+  REQUIRE(wet.frames==32000);
+  CHECK(std::equal(wet.samples.begin()+320,wet.samples.end()-320,full.samples.begin()+64320));
+  CHECK(std::any_of(wet.samples.begin(),wet.samples.end(),[](double x){return std::abs(x)>.0001;}));
+  CHECK_FALSE(renderArrangement(s,440,16000,running,{2,3}).frames);
+  s.hall=0;
+  CHECK_FALSE(renderArrangement(s,440,16000,running,{1,2}).frames);
+  s.bpm=48;
+  p.at(7)={};
+  p.at(0)={60,-1,8};
+  for (auto v:{Voice::ModelKit,Voice::ModelSnare,Voice::ModelSleigh,Voice::ModelHarp,Voice::DampedHarp}) {
+    p.voice=v;
+    CHECK_FALSE(s.carriesInto(0,0,8));
+  }
+  p.at(0).style=Tremolo;
+  CHECK(s.carriesInto(0,0,8));
+  for (auto voice:{Voice::FeltPiano,Voice::ModelCelesta,Voice::ModelGlockenspiel}) {
+    const bool piano=voice==Voice::FeltPiano;
+    s.bpm=piano ? 80 : 120;
+    p.voice=voice;
+    p.at(0)={piano ? 60 : 72,-1,8,75,LetRing};
+    CHECK(s.carriesInto(0,0,2));
+    CHECK_FALSE(s.carriesInto(0,0,8));
+    CHECK_FALSE(renderArrangement(s,440,16000,running,{1,2}).frames);
+  }
+}
+
 TEST_CASE("Articulations change the performance and reverberation decays in the rests", "[arrange]") {
   Arrangement s;
   s.bars=1;

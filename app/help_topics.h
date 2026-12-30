@@ -85,12 +85,12 @@ inline constexpr Topic topics[] = {
     "If the meter jumps, damp the other strings and let the attack settle. Check the A4 reference in Tuning settings."},
    "Select Recording to leave the microphone. The live input feeds the meter without playing back through the speakers."},
 
-  {"Play an instrument", "piano keyboard chords scales guitar bass ukulele violin cello viola mandolin fingerboard sound orchestra small ensembles reeds low brass mallet trio chamber pizzicato low strings horn and winds flute and harp flute and violins",
+  {"Play an instrument", "piano keyboard chords scales guitar bass ukulele violin cello viola mandolin fingerboard sound orchestra small ensembles reeds low brass mallet trio chamber pizzicato low strings horn and winds flute and harp flute and violins felt piano muted strings muted trumpet damped harp",
    "Play notes, chords and scales without a microphone.",
    {"In Music & tuner, choose Piano or Orchestra under Instrument. Pick a Sound, enable Play on click and select a key.",
     "Try Hear chord tones or Arpeggio. In Scale practice, choose Play up or Play down.",
     "On a string instrument, choose a position on the Fingerboard. Use Hear note or Hear open strings. A course is a pair of strings.",
-    "Try Flute and harp under Small ensembles. Hold a note to hear the flute continue as the harp fades. For Full orchestra, use Section mix to solo a family."},
+    "Look under Mutes and felt for Felt piano, Muted strings, Muted trumpet and Damped harp. For Full orchestra, use Section mix to solo a family."},
    "Instrument chooses the controls and the default voice. Sound changes the voice without changing the instrument layout."},
 
   {"Arrange a score", "arranger orchestra create new blank tracks song layers instruments mixer pan solo humanize hall",
@@ -101,26 +101,26 @@ inline constexpr Topic topics[] = {
     "Set Level and Pan for each part. Solo overrides Mute. Humanize varies attacks and timing. Hall adds room reflections."},
    "Play mix renders a snapshot. Press it again to hear changes you make during playback. Use Save for an editable score."},
 
-  {"Arranging notes", "step entry write eighth offbeat beats length hold accent legato staccato tremolo voicing touch swell roll up down rolled chord",
+  {"Arranging notes", "step entry write eighth offbeat beats length hold accent legato staccato tremolo voicing touch swell roll up down rolled chord let ring overlap marcato breath",
    "Enter a melody or chord progression.",
    {"Choose a track and cell. A number marks a beat. The & halfway to the next beat is an eighth note.",
     "Click a piano key. Choose a single note or chord in Voicing. Turn on Play on click to audition each entry, or use Hear for one cell.",
     "Set Step entry to Beat or Eighth to advance after each click. Off stays on the same cell. Left and Right move one cell. Delete clears it.",
-    "Beats sets the hold until the next attack. Touch changes emphasis. Try Legato for connected notes, Staccato for short notes, Accent for stress and Tremolo for repeats."},
+    "Beats sets the hold. Let ring sustains under the next note. Try Breath to leave space, Marcato for a strong attack, Legato for connected notes or Tremolo for repeats."},
    "Try Swell on a held horn note. Crescendo and Diminuendo shape a single note. Roll up or Roll down spreads a chord from low to high or high to low."},
 
-  {"Passages and copies", "arrange bars loop range copy repeat follow passage move extend pages transpose semitones key dynamics touch crescendo diminuendo decrescendo set style articulation",
+  {"Passages and copies", "arrange bars loop range copy repeat follow passage move extend pages transpose semitones key dynamics touch crescendo diminuendo decrescendo set style articulation shape tempo speed bpm ritardando accelerando slow down",
    "Rehearse, copy or change several bars together.",
    {"Open Passage in Arrange. Choose the first and last bars, including both ends. Check Play this range only and turn on Loop to rehearse.",
     "Check Selected track only for one part. Copy bars overwrites the destination and extends the piece as needed.",
     "For a key change, choose Transpose, set the semitones and apply. Chords move together. The kit, snare and sleigh bells stay on their keys.",
-    "Choose Shape dynamics and set First touch below Last touch for a crescendo. Reverse them for a diminuendo. Apply changes the notes starting in these bars."},
+    "Shape dynamics changes touch across notes. Shape tempo changes BPM for every track. Try 104 to 80 to slow down. Use base tempo clears the change."},
    "Set style applies an articulation to every attack in the range. Rolls affect only chords. Ctrl+Z undoes the whole edit."},
 
   {"Save and reopen", "save open export mix score mmusic wav project files recover unsaved version",
    "Keep both the music you can edit and the audio you can share.",
    {"In Arrange, choose Save or press Ctrl+S. Choose a name for the editable .mmusic file.",
-    "Open or drop a .mmusic file. Save a separate copy for older apps. The newest ensembles, swells, crescendos, diminuendos and rolled chords need version 5.",
+    "Open or drop a .mmusic file. Save a separate copy for older apps. Tempo changes, Let ring, Marcato, Breath and the sounds under Mutes and felt need version 6.",
     "Choose Export WAV for a stereo recording at 48 kHz and 24 bits. The mix uses all active bars, including those outside a rehearsal range.",
     "If a part is missing, check its level, Mute and Solo. If the file cannot be written, choose another name in a writable folder."},
    "A WAV contains mixed sound. Keep the .mmusic file to change individual notes and instruments."},
@@ -159,12 +159,13 @@ inline constexpr Topic topics[] = {
 };
 static_assert(std::size(topics)==Count);
 
-constexpr bool contains(std::string_view text, std::string_view word) {
+constexpr bool contains(std::string_view text, std::string_view word, bool whole=false) {
   const auto lower=[](char c){ return c>='A' && c<='Z' ? c+('a'-'A') : int(c); };
   for (std::size_t pos=0; pos+word.size()<=text.size(); ++pos) {
     std::size_t i=0;
     while (i<word.size() && lower(text[pos+i])==lower(word[i])) ++i;
-    if (i==word.size()) return true;
+    if (i==word.size() && (!whole || ((pos==0 || text[pos-1]==' ') &&
+                                     (pos+i==text.size() || text[pos+i]==' ')))) return true;
   }
   return false;
 }
@@ -180,6 +181,8 @@ inline int relevance(const Topic& topic, std::string_view query) {
     query.remove_prefix(n==query.npos ? query.size() : n+1);
     if (word.empty()) continue;
     if (contains(topic.title,word)) score+=4;
+    // A query like "let ring" should outrank fragments of "mallet" and "strings".
+    else if (contains(topic.keywords,word,true)) score+=3;
     else if (contains(topic.keywords,word)) score+=2;
     else {
       indexed=false;

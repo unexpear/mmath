@@ -9,9 +9,11 @@ namespace app::music {
 inline constexpr int maxParts = 48, maxBars = 128, maxBeats = 4*maxBars, maxLength = 8;
 // Stored as numbers in score files. Append new styles after the existing ones.
 enum Articulation { Natural, Legato, Staccato, Accent, Tremolo,
-                    Swell, Crescendo, Diminuendo, RollUp, RollDown };
+                    Swell, Crescendo, Diminuendo, RollUp, RollDown,
+                    LetRing, Marcato, Breath };
 inline constexpr const char* styles[] = {"Natural", "Legato", "Staccato", "Accent", "Tremolo",
-                                         "Swell", "Crescendo", "Diminuendo", "Roll up", "Roll down"};
+                                         "Swell", "Crescendo", "Diminuendo", "Roll up", "Roll down",
+                                         "Let ring", "Marcato", "Breath"};
 constexpr bool rolledChord(int style) { return style==RollUp || style==RollDown; }
 
 struct Beat {
@@ -47,6 +49,10 @@ struct Arrangement {
   int bpm = 112, bars = 4, solo = -1;
   std::vector<Part> parts = std::vector<Part>(4);
   int humanize = 0, hall = 0;
+  // Zero follows the main tempo. Explicit BPMs belong to the whole ensemble.
+  std::array<int,2*maxBeats> tempo{};
+  int bpmAt(int tick) const { return tempo[tick] ? tempo[tick] : bpm; }
+  bool shapeTempo(int from, int count, int start, int finish);
   bool operator==(const Arrangement&) const = default;
   bool valid() const;
   bool audible(int index) const;
@@ -64,6 +70,18 @@ struct Arrangement {
   bool transposeBars(int from, int count, int semitones, int part = -1);
   bool rampTouch(int from, int count, int start, int finish, int part = -1);
   bool setStyle(int from, int count, int style, int part = -1);
+};
+
+// Absolute frame boundaries, including the end of the last bar. Keep a
+// snapshot during playback so edits cannot move the cursor over older audio.
+struct BeatGrid {
+  std::array<int,2*maxBeats+1> frame{};
+  std::array<unsigned char,2*maxBeats> tempo{};
+  int rate = 0;
+  BeatGrid() = default;
+  BeatGrid(const Arrangement& score, int sampleRate);
+  int tickAt(int first, int last, double fraction) const;
+  bool carriesInto(const Arrangement& score, int track, int start, int tick, bool includeHall=false) const;
 };
 
 Arrangement exampleArrangement();

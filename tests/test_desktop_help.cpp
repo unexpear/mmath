@@ -20,6 +20,11 @@ TEST_CASE("Help search recognizes workflow terms in any order and case", "[deskt
   CHECK(first("rolled chord")==Notes);
   CHECK(first("swell")==Notes);
   CHECK(first("set style")==Passages);
+  CHECK(first("shape tempo")==Passages);
+  CHECK(first("ritardando")==Passages);
+  CHECK(first("let ring")==Notes);
+  CHECK(first("marcato")==Notes);
+  CHECK(first("muted trumpet")==Instruments);
   CHECK(first("no sound")==Sound);
   CHECK(first("physical model")==Builder);
   CHECK(first("auto source")==Builder);

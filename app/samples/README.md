@@ -79,3 +79,16 @@ away. At least one player keeps the written pitch, using the nearest
 recording if the key is outside the recorded range. Touch changes the
 balance as well as the level and brightness. Bowed and wind parts sustain
 while plucked strings and mallets decay naturally.
+
+## Mutes and damping
+
+These four sounds use the existing recordings. Each note has its own
+filters and envelope, so a new attack leaves ringing notes alone. The
+filter frequencies and decay times are design choices for the effect.
+
+| Sound | Source and treatment | Try it |
+| --- | --- | --- |
+| Felt piano | The grand piano gains a gentler hammer attack, fewer upper partials and a faster fade. | Play a soft broken chord, then repeat with a firmer touch to bring back some brightness. |
+| Muted strings | The string ensemble keeps its register choices. Each bow enters more gradually, with reduced bridge resonance and high frequencies. | Hold a chord through a swell. |
+| Muted trumpet | A low shelf reduces the lower partials. A resonance near 1.85 kHz brings out the upper partials, especially on accents. | Compare a short accented phrase with the open trumpet. |
+| Damped harp | The concert harp keeps its pluck. Simulated hand damping shortens the ring to at most 360–520 ms depending on touch. | Alternate bass and treble notes for a clear, short accompaniment. |

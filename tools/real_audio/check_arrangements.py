@@ -2,11 +2,25 @@
 
 import argparse
 import filecmp
+import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import wave
+
+
+def bar_ends(source, bpm, bars):
+    """Compute absolute 48 kHz frame boundaries from the score's eighth-note marks."""
+    tempo = {}
+    if isinstance(source, Path):
+        lines = source.read_text(encoding="utf-8").splitlines()
+        if lines[0].startswith("MMathEn-6 "):
+            for line in lines[2:2 + int(lines[1])]:
+                tick, value = map(int, line.split())
+                tempo[tick] = value
+    lengths = [48000 * 30 / tempo.get(tick, bpm) for tick in range(bars * 8)]
+    return [int(math.fsum(lengths[:8 * bar]) + 0.5) for bar in range(1, bars + 1)]
 
 
 def audible_stereo(pcm):
@@ -41,10 +55,10 @@ def main():
             with wave.open(str(path), "rb") as audio:
                 if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth()) != (48000, 2, 3):
                     raise RuntimeError(f"{name} is not 48 kHz 24-bit stereo")
-                if audio.getnframes() != round(bars * 240 * 48000 / bpm):
+                ends = bar_ends(source, bpm, bars)
+                if audio.getnframes() != ends[-1]:
                     raise RuntimeError(f"{name} has incorrect length")
-                for bar in range(1, bars + 1):
-                    end = round(bar * 240 * 48000 / bpm)
+                for bar, end in enumerate(ends, 1):
                     pcm = audio.readframes(end - audio.tell())
                     if audio.tell() != end or not audible_stereo(pcm):
                         raise RuntimeError(f"{name} has a short or silent channel in bar {bar}")
@@ -73,6 +87,7 @@ def main():
         render(scores / "Six-Lanterns.mmusic", "Six-Lanterns", 132, 6, 20)
         render(scores / "Harbor-Lights.mmusic", "Harbor-Lights", 120, 32, 80)
         render(scores / "First-Frost.mmusic", "First-Frost", 96, 8, 20)
+        render(scores / "Glass-Garden.mmusic", "Glass-Garden", 100, 12, 24)
 
         # One event on the final eighth of every bar, all on the last track.
         full = work / "long.mmusic"

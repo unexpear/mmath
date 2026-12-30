@@ -23,14 +23,39 @@ std::vector<int> beatNotes(Beat beat) {
 }
 
 int Part::endTick(int start, int limit) const {
+  if (at(start).style==LetRing) return std::min(limit,start+at(start).ticks());
   int end = start+1;
   while (end < limit && end < start+at(start).ticks() && !at(end).root) ++end;
   return end;
 }
 
+BeatGrid::BeatGrid(const Arrangement& score, int sampleRate) : rate(sampleRate) {
+  // Accumulate time, never rounded frame lengths. Keep the constant-tempo
+  // calculation exact even at half-sample boundaries.
+  int start=0;
+  double earlier=0;
+  for (int i=0; i<score.beatCount()*2; ++i) {
+    const int bpm=score.bpmAt(i);
+    tempo[i]=static_cast<unsigned char>(bpm);
+    if (i && bpm!=tempo[i-1]) {
+      earlier+=30.*rate*(i-start)/tempo[i-1];
+      start=i;
+    }
+    frame[i+1]=static_cast<int>(std::lround(earlier+30.*rate*(i+1-start)/bpm));
+  }
+}
+
+int BeatGrid::tickAt(int first, int last, double fraction) const {
+  const double pos=std::lerp(double(frame[first]),double(frame[last]),fraction);
+  return static_cast<int>(std::upper_bound(frame.begin()+first+1,frame.begin()+last,pos)-frame.begin())-1;
+}
+
 namespace {
-int frameAt(const Arrangement& score, int tick, int rate) {
-  return static_cast<int>(std::lround(30.0*rate*tick/score.bpm));
+constexpr double hallDecay=1.65;
+constexpr int hallHistory=2;  // seconds before a passage, beyond the hall's 60 dB decay
+
+double rollSpacing(int rate, int frames, float touch, std::size_t count) {
+  return std::min(rate*(.046-.022*touch), .45*frames/(count-1));
 }
 
 // The grid, passage controls and mixer use the same articulation and timing.
@@ -39,36 +64,61 @@ struct NoteTiming {
   int phase, start, span, length;
 };
 
-NoteTiming noteTiming(const Arrangement& score, int track, int tick, int end, int rate) {
+NoteTiming noteTiming(const Arrangement& score, int track, int tick, int end, const BeatGrid& grid) {
+  const int rate=grid.rate;
   const auto& part=score.parts[track];
   const auto& cell=part.at(tick);
   const int phase=(17*track+7*tick+3*(tick/5)+cell.root)%37;
   const int delay=static_cast<int>(std::lround(rate*.015*(score.humanize*.01)*phase/36.));
-  const int start=frameAt(score,tick,rate);
-  const int span=frameAt(score,end,rate)-start;
+  const int start=grid.frame[tick];
+  const int span=grid.frame[end]-start;
   int length=span;
   if (cell.style==Staccato) length=std::min(span*2/5,rate/4);
+  else if (cell.style==Breath) length-=std::min(span/4,rate*14/100);
+  else if (cell.style==Marcato) length=span*4/5;
   else if (cell.style==Legato && end<2*score.beatCount() && part.at(end).root) length+=rate/10;
   return {phase,start+delay,span,length};
 }
 }  // namespace
 
+bool BeatGrid::carriesInto(const Arrangement& score, int track, int start, int tick, bool includeHall) const {
+  const int history=includeHall && score.hall ? hallHistory*rate : 0;
+  if (track<0 || track>=score.tracks() || start<0 || start>=tick || tick>=score.beatCount()*2 ||
+      (tick-start>2*maxLength && frame[start+2*maxLength]+rate/10+history<frame[tick])) return false;
+  const auto& part=score.parts[track];
+  const auto& cell=part.at(start);
+  if (!cell.root) return false;
+  const int end=part.endTick(start,score.beatCount()*2);
+  const auto timing=noteTiming(score,track,start,end,*this);
+  int length=std::min(timing.length,10*rate);
+  // Repeated attacks renew the decay. A single drum hit or pluck cannot
+  // continue past the end of its transposed source, even with a long hold.
+  if (!part.automatic && cell.style!=Tremolo) {
+    const int boost=(cell.style==Accent || cell.style==Marcato) ? 18 : 0;
+    const float touch=std::min(100,cell.touch+boost)*.01f;
+    auto keys=beatNotes(cell);
+    if (cell.style==RollDown) std::reverse(keys.begin(),keys.end());
+    const double spacing=rolledChord(cell.style) && keys.size()>1 ? rollSpacing(rate,length,touch,keys.size()) : 0.;
+    int limit=0;
+    for (std::size_t i=0;i<keys.size();++i) {
+      const int duration=static_cast<int>(std::lround(rate*voiceDurationLimit(part.voice,keys[i],touch)));
+      limit=std::max(limit,duration+static_cast<int>(std::lround(spacing*i)));
+    }
+    length=std::min(length,limit);
+  }
+  return timing.start+length+history>frame[tick]+2;
+}
+
 bool Arrangement::carriesInto(int track, int start, int tick) const {
-  if (bpm<48 || bpm>200 || bars<1 || bars>maxBars || track<0 || track>=tracks() ||
-      start<0 || start>=tick || tick>=beatCount()*2 ||
-      tick-start>2*maxLength || !parts[track].at(start).root) return false;
-  const int end=parts[track].endTick(start,beatCount()*2);
-  if (end<tick) return false;
-  constexpr int rate=48000;
-  const auto timing=noteTiming(*this,track,start,end,rate);
-  // Both the first frame of the passage and the last of the note fade to zero.
-  return timing.start+std::min(timing.length,10*rate)>frameAt(*this,tick,rate)+2;
+  if (bpm<48 || bpm>200 || bars<1 || bars>maxBars) return false;
+  return BeatGrid(*this,48000).carriesInto(*this,track,start,tick);
 }
 
 bool Arrangement::valid() const {
   if (bpm < 48 || bpm > 200 || bars < 1 || bars > maxBars || parts.empty() ||
       tracks() > maxParts || solo < -1 || solo >= tracks() ||
       humanize < 0 || humanize > 100 || hall < 0 || hall > 100) return false;
+  for (int speed:tempo) if (speed && (speed<48 || speed>200)) return false;
   for (const auto& part : parts) {
     if (part.automatic && (modeled(part.voice) || !voicePair(part.voice))) return false;
     if (!*voiceName(part.voice) || !validPlayer(part.model(),part.player) || part.level < 0 || part.level > 100 ||
@@ -130,6 +180,10 @@ bool Arrangement::copyBars(int from, int count, int to, int part) {
       p.at(8*to+k) = p.at(8*from+k);
     }
   }
+  if (part==-1) {
+    const auto original=tempo;
+    std::copy_n(original.begin()+8*from,8*count,tempo.begin()+8*to);
+  }
   bars = std::max(bars,to+count);
   return true;
 }
@@ -178,6 +232,15 @@ bool Arrangement::rampTouch(int from, int count, int start, int finish, int part
   return true;
 }
 
+bool Arrangement::shapeTempo(int from, int count, int start, int finish) {
+  const bool clear=start==0 && finish==0;
+  if (!validSelection(*this,from,count,-1) ||
+      (!clear && (start<48 || start>200 || finish<48 || finish>200))) return false;
+  for (int i=0;i<8*count;++i)
+    tempo[8*from+i]=start+int(std::lround(double(finish-start)*i/(8*count-1)));
+  return true;
+}
+
 bool Arrangement::setStyle(int from, int count, int style, int part) {
   if (!validSelection(*this,from,count,part) || style<0 || style>=int(std::size(styles))) return false;
   for (int i=0; i<tracks(); ++i) {
@@ -220,18 +283,22 @@ Arrangement exampleArrangement() {
 // name keeps a legacy recording distinct from an automatic part on reload.
 // V4 retains V3's track layout with larger bounds and new ensemble names.
 // V5 adds note contours, rolled chords and four more ensemble names.
+// V6 stores sparse tempo marks after the header, plus new timbres and styles.
 namespace {
 constexpr int oldTracks=24, oldBars=64, oldTicks=8*oldBars;
 int scoreVersion(const Arrangement& score) {
+  if (std::any_of(score.tempo.begin(),score.tempo.end(),[](int value){return value!=0;})) return 6;
   int version=score.tracks()>oldTracks || score.bars>oldBars ? 4 : 2;
   for (const auto& part : score.parts) {
-    if (part.voice>Voice::Mallets) return 5;
-    if (part.voice>=Voice::ChamberStrings) version=4;
+    if (part.voice>=Voice::FeltPiano) return 6;
+    if (part.voice>Voice::Mallets) version=5;
+    if (part.voice>=Voice::ChamberStrings) version=std::max(version,4);
     if (part.automatic || modeled(part.voice) || !part.player.empty()) version=std::max(version,3);
     // Shortening playback hides later material but must never discard it.
     for (int t=0; t<2*maxBeats; ++t) {
-      if (part.at(t).style>Tremolo) return 5;
-      if (t>=oldTicks && part.at(t)!=Beat{}) version=4;
+      if (part.at(t).style>RollDown) return 6;
+      if (part.at(t).style>Tremolo) version=5;
+      if (t>=oldTicks && part.at(t)!=Beat{}) version=std::max(version,4);
     }
   }
   return version;
@@ -247,6 +314,11 @@ bool saveArrangement(const Arrangement& score, const std::string& path) {
   const bool models=version>=3;
   out << "MMathEn-" << version << ' ' << score.bpm << ' ' << score.bars << ' ' << score.solo << ' '
       << score.tracks() << ' ' << score.humanize << ' ' << score.hall << '\n';
+  if (version>=6) {
+    out << std::count_if(score.tempo.begin(),score.tempo.end(),[](int value){return value!=0;}) << '\n';
+    for (int t=0;t<2*maxBeats;++t)
+      if (score.tempo[t]) out << t << ' ' << score.tempo[t] << '\n';
+  }
   for (const auto& part : score.parts) {
     int count = 0;
     for (int t=0; t<maxBeats*2; ++t) if (part.at(t)!=Beat{}) ++count;
@@ -279,7 +351,8 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
   std::string name;
   if (!(in >> name >> score.bpm >> score.bars >> score.solo)) return {};
   const bool legacy = name=="MMathEn-1";
-  const bool expressive = name=="MMathEn-5";
+  const bool shaped = name=="MMathEn-6";
+  const bool expressive = shaped || name=="MMathEn-5";
   const bool extended = expressive || name=="MMathEn-4";
   const bool models = extended || name=="MMathEn-3";
   const int tickLimit=extended ? 2*maxBeats : oldTicks;
@@ -292,6 +365,16 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
         count<1 || count>(extended ? maxParts : oldTracks)) return {};
     score.parts.resize(count);
   }
+  if (shaped) {
+    int count;
+    if (!(in>>count) || count<0 || count>tickLimit) return {};
+    for (int i=0;i<count;++i) {
+      int tick, speed;
+      if (!(in>>tick>>speed) || tick<0 || tick>=tickLimit || score.tempo[tick] ||
+          speed<48 || speed>200) return {};
+      score.tempo[tick]=speed;
+    }
+  }
   for (auto& part : score.parts) {
     if (!(in >> std::quoted(name) >> part.level >> part.pan >> part.muted)) return {};
     if (models && name.starts_with("Auto ")) {
@@ -300,7 +383,8 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
     }
     const auto* item = std::find_if(std::begin(voices), std::end(voices),
                                     [&](auto v) { return name == v.name; });
-    if (item == std::end(voices) || (!expressive && item->voice>Voice::Mallets)) return {};
+    if (item == std::end(voices) || (!shaped && item->voice>=Voice::FeltPiano) ||
+        (!expressive && item->voice>Voice::Mallets)) return {};
     part.voice = item->voice;
     int count = 16;
     if (!legacy && (!(in >> count) || count<0 || count>tickLimit)) return {};
@@ -321,7 +405,7 @@ std::optional<Arrangement> openArrangement(const std::string& path) {
       auto& b=part.at(tick);
       if (!(in >> b.root >> b.chord >> b.length >> b.touch)) return {};
       if (legacy ? b.length<1 || b.length>4 : !(in >> b.style)) return {};
-      if (!expressive && b.style>Tremolo) return {};
+      if ((!shaped && b.style>RollDown) || (!expressive && b.style>Tremolo)) return {};
     }
   }
   in >> std::ws;
@@ -360,7 +444,7 @@ bool addHall(WavData& mix, int amount, const std::atomic<bool>& cancel) {
   std::array<Path,8> paths;
   for (int k=0;k<8;++k) {
     paths[k].line.resize(static_cast<std::size_t>(std::lround(rate*delays[k])));
-    paths[k].decay=std::pow(.001,delays[k]/1.65);
+    paths[k].decay=std::pow(.001,delays[k]/hallDecay);
   }
   const double damp=1-std::exp(-2*std::numbers::pi*4800/rate);
   const double wet=amount*.0022;
@@ -396,8 +480,10 @@ void shapeNote(std::vector<double>& pcm, int style, double hz, int rate) {
     const double t=static_cast<double>(i)/duration;
     // Reach full pressure before the release, with more time for the rise
     // than for the taper on a swell. Smooth both ends of each transition.
-    double x=style==Swell ? std::min(t/.58,(1-t)/.42)
-                          : std::min(1.,(style==Crescendo ? t : 1-t)/.84);
+    const double x=style==Swell ? std::min(t/.58,(1-t)/.42) :
+                   style==Marcato ? std::clamp(1.45-i/(rate*.21),.68,1.) :
+                   style==Breath ? std::min(1.,(1-t)/.27) :
+                   std::min(1.,(style==Crescendo ? t : 1-t)/.84);
     const double pressure=x*x*(3-2*x);
     low+=alpha*(pcm[i]-low);
     const double body=.24+.76*pressure;
@@ -412,7 +498,7 @@ void shapeNote(std::vector<double>& pcm, int style, double hz, int rate) {
 std::vector<double> rollChord(std::vector<int> keys, int style, const Performance& p,
                               double a4, int rate, int frames, int take) {
   if (style==RollDown) std::reverse(keys.begin(),keys.end());
-  const double spacing=std::min(rate*(.046-.022*p.touch), .45*frames/(keys.size()-1));
+  const double spacing=rollSpacing(rate,frames,p.touch,keys.size());
   const double gain=1/std::sqrt(double(keys.size()));
   std::vector<double> mix;
   for (std::size_t i=0;i<keys.size();++i) {
@@ -442,7 +528,8 @@ struct NoteCache {
     auto pcm=rolledChord(beat.style) && keys.size()>1 ?
       rollChord(std::move(keys),beat.style,performance,a4,rate,frames,take) :
       performanceNote(keys,a4,rate,performance,frames,take).samples;
-    if (beat.style==Swell || beat.style==Crescendo || beat.style==Diminuendo)
+    if (beat.style==Swell || beat.style==Crescendo || beat.style==Diminuendo ||
+        beat.style==Marcato || beat.style==Breath)
       shapeNote(pcm,beat.style,tuner::frequency(beat.root,a4),rate);
     bytes+=pcm.capacity()*sizeof(double);
     return notes.emplace(key,std::move(pcm)).first->second;
@@ -463,9 +550,14 @@ WavData renderArrangement(const Arrangement& score, double a4, int rate,
     first=note.tick;
     last=score.parts[note.track].endTick(first,score.beatCount()*2);
   }
-  const int origin=frameAt(score,first,rate);
-  const int frames=frameAt(score,last,rate)-origin;
-  const int scoreEnd=frameAt(score,score.beatCount()*2,rate)-origin;
+  const BeatGrid grid(score,rate);
+  // Feed the room from the previous phrase before trimming a rehearsal range.
+  // Auditioning one beat must never include other attacks on that track.
+  const int lead=score.hall && note.track<0 ? std::min(hallHistory*rate,grid.frame[first]) : 0;
+  const int origin=grid.frame[first]-lead;
+  const int window=static_cast<int>(std::upper_bound(grid.frame.begin(),grid.frame.begin()+first+1,origin)-grid.frame.begin())-1;
+  const int frames=grid.frame[last]-origin;
+  const int scoreEnd=grid.frame[score.beatCount()*2]-origin;
   WavData mix;
   mix.rate=SampleRateHz{double(rate)};
   mix.channels=2;
@@ -481,22 +573,23 @@ WavData renderArrangement(const Arrangement& score, double a4, int rate,
     const double right=part.level*.01*std::sqrt(.5+part.pan*.005);
     NoteCache cache;
     // Include held notes crossing the start of a selected passage.
-    const int begin=note.track>=0 ? first : std::max(0,first-2*maxLength);
-    for (int t=begin; t<last; ++t) {
+    const int begin=note.track>=0 ? first : std::max(0,window-2*maxLength);
+    const int stop=note.track>=0 ? first+1 : last;
+    for (int t=begin; t<stop; ++t) {
       if (cancel.load()) return {};
       if (progress && t>=first)
         progress->store(.9f*(p+float(t-first)/(last-first))/score.tracks(),std::memory_order_relaxed);
       auto cell=part.at(t);
       if (!cell.root) continue;
       const int end=part.endTick(t,score.beatCount()*2);
-      if (end<first) continue; // The previous attack can overlap the downbeat.
+      if (end<window) continue; // The previous attack can overlap the downbeat.
       // Repeatable differences in entrance, take and emphasis. Soloing,
       // looping or exporting uses the same performance for each player.
-      const auto [phase,entry,span,duration]=noteTiming(score,p,t,end,rate);
+      const auto [phase,entry,span,duration]=noteTiming(score,p,t,end,grid);
       const int start=entry-origin;
       const bool tremolo=cell.style==Tremolo;
       const int attacks=tremolo ? std::max(2,int(std::lround(8.5*span/rate))) : 1;
-      if (cell.style==Accent) cell.touch=std::min(100,cell.touch+18);
+      if (cell.style==Accent || cell.style==Marcato) cell.touch=std::min(100,cell.touch+18);
       for (int n=0;n<attacks;++n) {
         if (cancel.load()) return {};
         const int offset=start+static_cast<int>(std::lround(double(span)*n/attacks));
@@ -522,13 +615,18 @@ WavData renderArrangement(const Arrangement& score, double a4, int rate,
     }
   }
   if (score.hall && !addHall(mix,score.hall,cancel)) return {};
+  if (lead) {
+    std::move(mix.samples.begin()+2*lead,mix.samples.end(),mix.samples.begin());
+    mix.frames-=lead;
+    mix.samples.resize(2*mix.frames);
+  }
   // Keep the exact requested length, even with echoes or a partial first note.
-  const int edge=std::min(frames/2,rate/100);
+  const int edge=std::min((frames-lead)/2,rate/100);
   for (int i=0; i<edge; ++i) {
     const double weight=double(i)/edge;
     for (int channel=0;channel<2;++channel) {
       if (first) mix.samples[2*i+channel]*=weight;
-      mix.samples[2*(frames-1-i)+channel]*=weight;
+      mix.samples[2*(mix.frames-1-i)+channel]*=weight;
     }
   }
   double peak=0;

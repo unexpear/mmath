@@ -188,7 +188,7 @@ paragraphs=[
 'Choose Help or press F1 in any view. Try searching for "no sound" or "shortcuts". Browse results with the up and down arrows. Some topics have a "Go to" button that opens the relevant controls. Press Esc to return to your work. For command-line options, run mmathen --help in a terminal.',
 'Open Quick-start.pdf for a two-page introduction. The full guide is desktop-guide.md in the same folder. In the portable archive, look beside the app. On Ubuntu and Arch, open /usr/share/doc/mmathen/desktop-guide.md. Inside the Flatpak, the guide is at /app/share/doc/mmathen/desktop-guide.md.',
 'In Music & tuner, choose an Instrument to open its controls. Choose Piano or Orchestra for a keyboard. The other choices are General music, Guitar, Bass, Ukulele, Violin, Viola, Cello, Mandolin, Mandola and Double bass.',
-'Use Sound to try 68 choices, including 22 physical models. Under Small ensembles you can try ten combinations of recordings. Full orchestra combines strings, woodwinds, brass and percussion. Open Section mix to adjust their levels. Choose Solo to hear one section or Reset mix to restore all four. Use "Hear mix" to preview the balance and "Stop" to end the preview.',
+'Use Sound to try 72 choices, including 22 physical models. Mutes and felt offers Felt piano, Muted strings, Muted trumpet and Damped harp. Under Small ensembles you can try ten combinations of recordings. Full orchestra combines strings, woodwinds, brass and percussion. Open Section mix to adjust their levels. Choose Solo to hear one section or Reset mix to restore all four. Use "Hear mix" to preview the balance and "Stop" to end the preview.',
 'Playing style adjusts touch and the time between notes in arpeggios and open string previews. Choose Pure tone for a steady tuning reference. See the instrument notice for recording credits.',
 'Press Ctrl + to enlarge the text, Ctrl - to shrink it, or Ctrl 0 to restore the default size.',
 'To practice scales, choose Piano or Orchestra in Music & tuner. Open Scale practice below the keyboard, then select Play up or Play down.',
@@ -199,7 +199,8 @@ paragraphs=[
 'Click a cell marked & to place a note between beats. Set Beats to 1/2 for an eighth note. Set Step entry to Beat or Eighth to advance after each piano click. Try Swell on a long horn note or Roll up on a harp chord. Open Passage to overwrite a destination with Copy bars, change the key with Transpose or vary touch across the selected bars with Shape dynamics. Set style changes each note in the passage. Rolls affect chords only.',
 'Choose Play mix to listen or press Space to play and stop. To loop a passage, select the first and last bars in the Passage menu, turn on Play this range only and enable Loop.',
 'Use the mixer to adjust the sound, level and pan of each track. Humanize varies timing and emphasis. Hall adds room ambience. Save and reopen a .mmusic project to keep editing. Export WAV saves the full score as 24-bit stereo audio at 48 kHz.',
-'In Arrange, choose an instrument under Sound. Auto selects the lead by pitch and blends compatible sources. For a custom sound, choose Edit player, adjust a setting and press Use on track. First-Frost.mmusic demonstrates four new ensembles, swells and rolled chords. These features need a version 5 reader. Older scores retain version 2, 3 or 4 when possible.',
+'In Arrange, choose an instrument under Sound. Auto selects the lead by pitch and blends compatible sources. For a custom sound, choose Edit player, adjust a setting and press Use on track. First-Frost.mmusic demonstrates four small ensembles, swells and rolled chords.',
+'Open Glass-Garden.mmusic to hear overlapping piano notes and a gradual slowdown. Under Passage, choose Shape tempo and set First BPM and Last BPM for all tracks. Use base tempo clears the selected tempo changes. Try Let ring on a piano arpeggio, Breath at the end of a wind phrase or Marcato on brass. These styles, Mutes and felt sounds and tempo changes require version 6. Older scores keep an earlier format when possible.',
 'Try Copper-and-Cedar.mmusic to hear recorded and modeled parts together. Open Northwind.mmusic or River-Suite.mmusic to edit the example scores. Six-Lanterns.mmusic introduces the small ensembles. Harbor-Lights.mmusic combines them with Auto and custom players over 80 bars. The portable archive includes an arrangements folder beside the app. Ubuntu and Arch install the scores in /usr/share/doc/mmathen/arrangements. In the Flatpak, use /app/share/doc/mmathen/arrangements. Save a copy in your Music folder to keep your changes.']
 guide='\n\n'.join(textwrap.fill(text,width=73,break_on_hyphens=False) for text in paragraphs)
 commands='\n'.join('  mmathen --'+name for name in 'mandolin mandola double-bass orchestra arrange symphony help'.split())
@@ -741,10 +742,10 @@ for score in packages/MMathEn/arrangements/*.mmusic; do
 done
 python3 - <<'PY'
 from pathlib import Path
-import hashlib,os,subprocess,tempfile,wave
+import hashlib,math,os,subprocess,tempfile,wave
 exe=Path('packages/mmathen').resolve()
 expected={'Northwind.mmusic':(104,24,20),'River-Suite.mmusic':(84,64,24),
-          'First-Frost.mmusic':(96,20,8),
+          'First-Frost.mmusic':(96,20,8),'Glass-Garden.mmusic':(100,24,12),
           'Harbor-Lights.mmusic':(120,80,32),'Six-Lanterns.mmusic':(132,20,6),
           'Copper-and-Cedar.mmusic':(112,8,6),'First-Light.mmusic':(104,4,4),'Orchard-Reel.mmusic':(149,4,4)}
 scores=sorted(Path('packages/MMathEn/arrangements').glob('*.mmusic'))
@@ -757,14 +758,18 @@ for src in scores:
   run=subprocess.run([exe,src.resolve(),'--seconds','.5','--capture','test.png','--export','render.wav'],
                      cwd=d,env=env,capture_output=True,timeout=80)
   assert run.returncode==0,(src,run.returncode,run.stderr)
-  meta=src.read_text().splitlines()[0].split()
+  lines=src.read_text().splitlines()
+  meta=lines[0].split()
   bpm,bars=map(int,meta[1:3])
   tracks=4 if meta[0]=='MMathEn-1' else int(meta[4])
   assert (bpm,bars,tracks)==expected[src.name],src
   info=dict(line.split('=',1) for line in (d/'test.png.txt').read_text().splitlines() if '=' in line)
   assert [int(info[k]) for k in ('arrangeView','bpm','bars','tracks')]==[1,bpm,bars,tracks],info
   with wave.open(str(d/'render.wav'),'rb') as music:
-   n=(48000*60*4*bars+bpm//2)//bpm
+   tempo={}
+   if meta[0]=='MMathEn-6':
+    tempo=dict(map(int,line.split()) for line in lines[2:2+int(lines[1])])
+   n=int(math.fsum(48000*30/tempo.get(t,bpm) for t in range(bars*8))+.5)
    assert music.getparams()[:4]==(2,3,48000,n),music.getparams()
    h=hashlib.sha256()
    peak=0
@@ -867,6 +872,31 @@ click() {
   xdotool mouseup 1
   sleep .16
 }
+# A mapped window can still be loading. Wait for SDL to process each
+# distinct pointer move before sending the next one. This gives ImGui
+# time to open the modal, focus search and enable SDL text input.
+wait_for_ui() {
+  local i
+  for ((i=0; i<$1; ++i)); do
+    ((++probe))
+    xdotool mousemove --window "$win" "$probe" 59
+    until grep -Fq " x=$probe y=59 " "$log"; do
+      if ! kill -0 "$app" 2>/dev/null; then
+        echo "Input stalled in $log at pointer move $probe"
+        tail -15 "$log"
+        exit 1
+      fi
+      sleep .02
+    done
+  done
+}
+focus_ui() {
+  log=$1
+  probe=50
+  win=$(timeout 8s xdotool search --sync --onlyvisible --name 'MMathEn' | head -1)
+  timeout 8s xdotool windowfocus --sync "$win"
+  wait_for_ui 2
+}
 # Run one help lookup per extracted package, covering all four desktop views.
 if [[ -n ${1:-} ]]; then
   view=$1
@@ -879,25 +909,23 @@ if [[ -n ${1:-} ]]; then
     *) exit 2 ;;
   esac
   export SDL_AUDIO_DISK_INPUT_FILE=zero.raw SDL_AUDIO_DISK_OUTPUT_FILE=help-audio.raw
-  timeout 12s ./mmathen "${args[@]}" --seconds 4.6 --capture help.png >help.stdout 2>&1 &
+  SDL_EVENT_LOGGING=2 timeout 25s ./mmathen "${args[@]}" --seconds 12 --capture help.png >help.stdout 2>&1 &
   app=$!
-  win=$(timeout 5s xdotool search --sync --onlyvisible --name 'MMathEn' | head -1)
-  sleep .5
-  xdotool windowfocus "$win"
-  if [[ $view = reference ]]; then click 402 30; fi
+  focus_ui help.stdout
+  if [[ $view = reference ]]; then click 402 30; wait_for_ui 2; fi
   xdotool key --delay 90 F1
-  sleep .2
+  wait_for_ui 4
   if [[ $view = tuner ]]; then
     xdotool type --delay 52 -- "no sound"
-    sleep .15
+    wait_for_ui 3
     xdotool key --delay 90 ctrl+f
-    sleep .15
+    wait_for_ui 4
   fi
   xdotool type --delay 52 -- "$query"
   if [[ $view = arrange ]]; then
-    sleep .15
+    wait_for_ui 3
     xdotool key --delay 100 Down
-    sleep .15
+    wait_for_ui 2
     xdotool key --delay 100 Up
   fi
   wait "$app" || { tail -15 help.stdout; exit 1; }
@@ -912,16 +940,14 @@ fi
 # Wait for the menu to open and for the note to decay before capture.
 # A long list of keyboard events can consume several seconds on a busy host.
 while read -r ins panel midi steps; do
-  sec=6.5
-  if (( steps > 0 )); then sec=$((10 + steps/6)); fi
-  if [[ $ins = slow || $ins = balance ]]; then sec=7.5; fi
-  if [[ $ins = scale-up || $ins = scale-down ]]; then sec=8.5; fi
+  sec=10
+  if (( steps < 0 )); then sec=13; fi
+  if (( steps > 0 )); then sec=$((13 + steps/5)); fi
+  if [[ $ins = soft || $ins = slow ]]; then sec=12; fi
   export SDL_AUDIO_DISK_INPUT_FILE=zero.raw SDL_AUDIO_DISK_OUTPUT_FILE="$ins.raw"
-  timeout 25s ./mmathen --mic "--$panel" --seconds "$sec" --capture "$ins.png" >"$ins.stdout" 2>&1 &
+  SDL_EVENT_LOGGING=2 timeout 35s ./mmathen --mic "--$panel" --seconds "$sec" --capture "$ins.png" >"$ins.stdout" 2>&1 &
   app=$!
-  win=$(timeout 5s xdotool search --sync --onlyvisible --name 'MMathEn' | head -1)
-  sleep .75
-  xdotool windowfocus "$win"
+  focus_ui "$ins.stdout"
   case "$ins" in
     piano|orchestra) click 909 678 ;;
     scale-up|scale-down)
@@ -932,22 +958,41 @@ while read -r ins panel midi steps; do
       sleep .15
       if [[ $ins = scale-up ]]; then click 1102 725; else click 1190 725; fi
       ;;
-    pure) click 415 186; xdotool key --delay 140 Up Return; sleep .35; click 1004 241; click 875 626 ;;
     strum) click 1025 241; click 988 618 ;;
-    soft) click 531 188; click 558 219; xdotool key Escape; sleep .1; click 908 678 ;;
-    slow) click 531 188; click 693 292; xdotool key Escape; sleep .1; click 1161 678 ;;
+    soft|slow)
+      click 531 188
+      wait_for_ui 3
+      if [[ $ins = soft ]]; then click 558 219; else click 693 292; fi
+      wait_for_ui 3
+      xdotool key Escape
+      wait_for_ui 2
+      if [[ $ins = soft ]]; then click 908 678; else click 1161 678; fi
+      ;;
     balance) click 666 186; click 758 389; click 821 536; sleep .6; click 896 536 ;;
     guitar) click 1104 241; click 892 487 ;;
     ukulele|mandolin|mandola) click 1104 241; click 892 420 ;;
     violin|viola|cello|bass|double-bass) click 1009 241; click 892 420 ;;
     *)
       click 415 186
-      arrows=()
-      for ((i=0; i<steps; ++i)); do arrows+=(Down); done
-      xdotool key --delay 105 "${arrows[@]}"
-      sleep .15
-      xdotool key Return
-      sleep .16
+      wait_for_ui 3
+      if [[ $ins = pure ]]; then
+        xdotool key --delay 200 Up
+        sleep .15
+        xdotool key Return
+      elif (( steps < 0 )); then
+        # Scroll to the end and click the requested row. With keyboard
+        # navigation alone, End can leave focus on a different visible row.
+        xdotool key End
+        wait_for_ui 5
+        click 342 "$((662 + 23*(steps+1)))"
+      else
+        arrows=()
+        for ((i=0; i<steps; ++i)); do arrows+=(Down); done
+        xdotool key --delay 105 "${arrows[@]}"
+        sleep .15
+        xdotool key Return
+      fi
+      wait_for_ui 3
       click 1004 241
       case "$midi" in
         48) click 1043 381 ;;
@@ -1009,6 +1054,11 @@ sounds = [
     ('Nylon guitar','nylon','piano',60),
     ('Electric bass','bass','bass',28),
     ('Tenor ukulele','ukulele','ukulele',67)]
+last_sounds = [
+    ('Felt piano','felt','piano',60),
+    ('Muted strings','muted-strings','piano',60),
+    ('Muted trumpet','muted-trumpet','piano',60),
+    ('Damped harp','damped-harp','piano',60)]
 extras = [
     ('Steel guitar','strum','guitar',45),
     ('Grand piano','soft','piano',60),
@@ -1018,8 +1068,10 @@ extras = [
     ('Full orchestra','scale-down','orchestra',72)]
 cases=[]
 groups=['ubuntu','arch','portable','flatpak']
-for index,(voice,name,panel,midi) in enumerate(sounds+extras):
+for index,(voice,name,panel,midi) in enumerate(sounds+last_sounds+extras):
     steps=index-1 if panel=='piano' and index<len(sounds) else 0
+    if len(sounds)<=index<len(sounds)+len(last_sounds):
+        steps=index-len(sounds)-len(last_sounds)
     group=groups[index%len(groups)]
     cases.append((group,voice,name,panel,midi,steps))
 if '--plan' in sys.argv:
@@ -1075,7 +1127,7 @@ for group,voice,name,panel,midi,steps in cases:
     versions[name]=hashlib.sha256(sound.tobytes()).hexdigest()
 assert len(set(versions.values()))==len(cases),versions
 assert levels['soft']<.8*levels['piano'],(levels['soft'],levels['piano'])
-print(len(cases),'distinct virtual playback tests passed including',len(sounds),'sounds, guitar strum, lighter touch, slower arpeggio, orchestral brass Solo with Hear mix and Stop, and ascending and descending scales.')
+print(len(cases),'distinct virtual playback tests passed including',len(sounds)+len(last_sounds),'sounds, guitar strum, lighter touch, slower arpeggio, orchestral brass Solo with Hear mix and Stop, and ascending and descending scales.')
 END_OF_FILE
 
 cat >package-notice.py <<'END_OF_FILE'

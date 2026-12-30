@@ -111,14 +111,41 @@ bool validPlayer(Voice voice, const PlayerSettings& player) {
   return true;
 }
 
-std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player, bool longDecay) {
-  if (!modeled(voice) || !validPlayer(voice,player)) return {};
+static int modelKey(Voice voice, int midi) {
   const auto reg=registers[static_cast<int>(voice)-first];
   int root=std::clamp((midi+3)/6*6,reg.low,reg.high);
   // Avoid using the sharp resonance of the modeled guitar at F#3 as a tuning reference.
   if (voice==Voice::ModelGuitar && root==54) root=midi<54 ? 48 : 60;
   if (voice==Voice::ModelKit) root=app::audition::percussion::kitKey(midi);
   if (voice==Voice::ModelSnare || voice==Voice::ModelSleigh) root=60;
+  return root;
+}
+
+double modelDurationLimit(Voice voice, int midi) {
+  // Match the individual strike buffers in renderKit and renderStruck.
+  // Kit pieces are selected by key, never pitch-shifted.
+  if (voice==Voice::ModelSnare) return .6;
+  if (voice==Voice::ModelKit) {
+    switch (modelKey(voice,midi)) {
+      case 36: return .8;
+      case 38: return .6;
+      case 42: return .12;
+      case 46: return .65;
+      case 49: return 1.5;
+      default: return 1.;
+    }
+  }
+  if (unpitched(voice)) return 1.5;
+  if (voice<Voice::ModelGuitar || voice>Voice::ModelHandbells) return 10.;
+  const double seconds=voice==Voice::ModelCelesta ? 1.6 :
+      voice==Voice::ModelGlockenspiel ? 1.8 : voice==Voice::ModelChimes ? 2.5 : 3.;
+  return seconds * std::exp2((modelKey(voice,midi)-midi)/12.);
+}
+
+std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player, bool longDecay) {
+  if (!modeled(voice) || !validPlayer(voice,player)) return {};
+  const auto reg=registers[static_cast<int>(voice)-first];
+  const int root=modelKey(voice,midi);
 
   // Share immutable renders across preview, mix and export workers. No audio
   // callback enters this cache. Only lookup and publication take the lock.

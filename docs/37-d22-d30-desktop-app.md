@@ -273,6 +273,9 @@ Try [Harbor Lights](../examples/arrangements/Harbor-Lights.mmusic) for a
 32-track orchestra across 80 bars. [Six Lanterns](../examples/arrangements/Six-Lanterns.mmusic)
 introduces six small ensembles one at a time. [First Frost](../examples/arrangements/First-Frost.mmusic)
 adds low strings, horn and winds, flute and harp, and flute and violins.
+[Glass Garden](../examples/arrangements/Glass-Garden.mmusic) combines
+felt piano, muted strings, muted trumpet and damped harp in a 12-part
+score with a gradual slowdown in the closing bars.
 [River Suite](../examples/arrangements/River-Suite.mmusic)
 is a three-minute piece with 24 tracks and 64 bars. Open the score or
 drop it on the app. For shorter examples, try
@@ -293,7 +296,7 @@ drop it on the app. For shorter examples, try
    eighth note between two numbered beats. Choose **Voicing** for
    single notes or chords. **Beats** sets the maximum hold to half a
    beat or 1 to 8 whole beats. A line under a dash shows a hold. The
-   next attack ends it. **Copy next** copies the cell one eighth note
+   next attack normally ends it. **Copy next** copies the cell one eighth note
    ahead. **Clear beat** removes the selected attack. **Clear notes**
    clears all tracks, including hidden bars.
 4. Use **Go to bar** or the page buttons to move around. **Follow**
@@ -308,6 +311,11 @@ drop it on the app. For shorter examples, try
    percussion keeps its key mapping. **Shape dynamics** interpolates touch
    between the first and last attacks on a common timeline. Both operations
    leave notes that started before the selection unchanged.
+6. **Passage → Shape tempo** sets the first and last BPM for all tracks.
+   The intermediate eighths follow a linear ramp rounded to whole BPM.
+   Check **Use base tempo** and apply to clear the selected tempo marks.
+   Copying all tracks replaces the destination marks, including rests.
+   Copying one track leaves the tempo alone.
 
 ### Shaping the performance
 
@@ -330,6 +338,11 @@ order, with a wider spread at a lighter touch. In **Passage → Set style**
 you can apply any articulation to a whole range. Rolls skip single notes.
 Use **Shape dynamics** to vary touch from attack to attack.
 
+**Let ring** lets a note or chord keep sounding under later attacks
+until its written end or natural decay. **Breath** tapers a note and
+leaves a quarter of its length free, up to 140 ms. **Marcato** emphasizes
+the attack, eases back and releases after four fifths of the written span.
+
 Raise **Humanize** to vary entrances, tone and emphasis. The variations
 repeat on each playback and export. **Hall** adds stereo reflections.
 Set it to zero for a dry mix.
@@ -339,19 +352,29 @@ Set it to zero for a dry mix.
 Press **Play mix** or Space to play. **Loop** repeats the score. To
 rehearse a few bars, open **Passage**, select the first and last bars
 and check **Play this range only**. Notes held into the passage continue
-from the selected bar. Press **Stop** or Space to end playback. An
+from the selected bar. With Hall enabled, the renderer feeds up to two
+seconds of preceding music into the room before trimming to the range.
+The playback cursor and tempo display follow the rendered take even
+when you change the tempo while listening. Press **Stop** or Space to end playback. An
 underlying recording resumes after the mix. Press **Play mix** again to
 hear edits made during playback.
 
-**Save** uses version 5 for the four ensembles featured in First Frost
-and the five new note styles. It keeps version 4's layout and size limit.
+**Save** uses version 6 for tempo marks, the four sounds in **Mutes
+and felt**, Let ring, Marcato or Breath. After the header, a count
+precedes that many pairs of zero-based eighth-note index and BPM.
+Each entry sets one eighth, including in hidden bars. Unmarked eighths
+use the header BPM. Track and event fields follow the version 5 layout.
+Revision 14 can open scores through version 5.
+
+Version 5 covers the four ensembles featured in First Frost, swells,
+crescendos, diminuendos and rolls. It keeps version 4's layout and size limit.
 Revision 13 can open scores up to version 4. The six ensembles introduced
 in Six Lanterns use version 4, as do scores with more than 24 parts or bars
 beyond 64, including hidden edits. Version 4 supports 48 tracks and 1,024
 eighth notes per track. The size limit is 2 MiB. Versions 1–3 still open
 with their original bounds. Smaller scores using earlier voices keep
 version 3 for automatic parts, models and saved player settings, and
-version 2 otherwise. Each track in versions 3 through 5 includes a field count after its event count, followed by
+version 2 otherwise. Each track in versions 3 through 6 includes a field count after its event count, followed by
 quoted player keys and numeric values. An automatic part prefixes the
 recording name with `Auto `. Existing names keep their original meaning.
 Player settings stay with the track while comparing sources and take

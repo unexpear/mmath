@@ -234,6 +234,45 @@ TEST_CASE("Flute and harp keep the pluck separate from the held wind", "[voices]
   }
 }
 
+TEST_CASE("Muted instruments change the overtone balance while retaining pitch", "[voices][mutes]") {
+  constexpr int rate=48000, midi=64;
+  const double hz=app::tuner::frequency(midi);
+  for (auto [source,voice] : {std::pair{Voice::Piano,Voice::FeltPiano},
+                              std::pair{Voice::Strings,Voice::MutedStrings},
+                              std::pair{Voice::Trumpet,Voice::MutedTrumpet},
+                              std::pair{Voice::Harp,Voice::DampedHarp}}) {
+    CAPTURE(static_cast<int>(voice));
+    CHECK_FALSE(modeled(voice));
+    CHECK_FALSE(voicePair(voice));
+    const auto open=performanceNote({midi},440,rate,{source,.8f},rate,0);
+    const auto muted=performanceNote({midi},440,rate,{voice,.8f},rate,0);
+    REQUIRE(open.frames>=21600);
+    REQUIRE(muted.frames>=21600);
+    CHECK(component(muted,hz)>3*component(muted,app::tuner::frequency(midi+1)));
+    CHECK(muted.samples.front()==0);
+    CHECK(muted.samples.back()==0);
+    if (voice==Voice::DampedHarp) {
+      CHECK(muted.frames<rate/2);
+      CHECK(energy(muted,0,800)>.5*energy(open,0,800));
+      CHECK(energy(muted,12000,18000)<.01*energy(open,12000,18000));
+    } else {
+      // Compare harmonic ratios so that reducing gain alone cannot pass.
+      const double original=component(open,4*hz)/component(open,hz);
+      const double changed=component(muted,4*hz)/component(muted,hz);
+      if (voice==Voice::MutedTrumpet) CHECK(changed>2*original);
+      else CHECK(changed<.7*original);
+    }
+    for (int key : {28,60,84,96}) {
+      const auto light=performanceNote({key},442,8000,{voice,0},800,3);
+      const auto firm=performanceNote({key},442,8000,{voice,1},800,3);
+      REQUIRE(light.frames==800);
+      REQUIRE(firm.frames==800);
+      CHECK(energy(firm,0,400)>1e-6);
+      CHECK(energy(firm,0,800)>energy(light,0,800));
+    }
+  }
+}
+
 TEST_CASE("Bows, winds and brass sustain a whole ten-second phrase without gaps", "[desktop-tuner][voices]") {
   constexpr int rate = 24000, frames = 10 * rate;
   for (auto voice : {Voice::Violin, Voice::Violins, Voice::Viola, Voice::Cello, Voice::DoubleBass,
@@ -241,7 +280,8 @@ TEST_CASE("Bows, winds and brass sustain a whole ten-second phrase without gaps"
                      Voice::Trumpet, Voice::Horn, Voice::Trombone, Voice::Tuba, Voice::Strings,
                      Voice::Woodwinds, Voice::Brass, Voice::Orchestra,
                      Voice::ChamberStrings, Voice::DoubleReeds, Voice::LowBrass,
-                     Voice::LowStrings, Voice::HornWinds, Voice::FluteHarp, Voice::FluteViolins}) {
+                     Voice::LowStrings, Voice::HornWinds, Voice::FluteHarp, Voice::FluteViolins,
+                     Voice::MutedStrings, Voice::MutedTrumpet}) {
     CAPTURE(static_cast<int>(voice));
     const int midi = voice == Voice::Piccolo ? 84 : voice == Voice::DoubleBass ? 40 : 60;
     const auto w = performanceNote({midi},442,rate,{voice},frames,3);
@@ -307,6 +347,22 @@ TEST_CASE("Piano, plucks and struck instruments decay without looping", "[deskto
     CHECK(note.samples.back() == 0);
     CHECK(note.samples == performanceNote({72},440,rate,{voice},rate*4,1).samples);
   }
+}
+
+TEST_CASE("Pure tone follows score dynamics and keeps its fixed reference preview", "[desktop-tuner][voices]") {
+  constexpr int rate=44000;
+  const Performance light{Voice::Sine,0}, normal{Voice::Sine,.75f}, firm{Voice::Sine,1};
+  const auto a=performanceNote({69},440,rate,light,rate,0);
+  const auto b=performanceNote({69},440,rate,normal,rate,0);
+  const auto c=performanceNote({69},440,rate,firm,rate,0);
+  REQUIRE(a.frames==rate);
+  REQUIRE(b.frames==rate);
+  REQUIRE(c.frames==rate);
+  // A steady 440 Hz sine with a 0.3 peak has a mean square of 0.045.
+  CHECK(std::abs(energy(b,4400,22000)-.045)<1e-10);
+  CHECK(energy(a,4400,22000)<energy(b,4400,22000));
+  CHECK(energy(b,4400,22000)<energy(c,4400,22000));
+  CHECK(instrumentTones({69},440,rate,light).samples==instrumentTones({69},440,rate,firm).samples);
 }
 
 TEST_CASE("Arranged reference notes preserve tuning and reject invalid requests", "[desktop-tuner][voices]") {
@@ -440,6 +496,30 @@ TEST_CASE("Automatic plucks preserve recorded tails and low rate kit hits are un
     const auto high=performanceNote({108},440,8000,{voice},2000,0);
     REQUIRE(high.frames>500);
     CHECK(energy(high,0,500)>1e-10);
+  }
+}
+
+TEST_CASE("Explicit voice limits follow pitch, damping and the longest active ensemble seat", "[voices]") {
+  constexpr int rate=24000;
+  CHECK(voiceDurationLimit(Voice::FeltPiano,60,.75f)==2.35);
+  CHECK(std::abs(voiceDurationLimit(Voice::Piano,61,.75f)-2.35*std::exp2(-1./12))<1e-9);
+  CHECK(voiceDurationLimit(Voice::MutedStrings,60,.75f)==10.);
+  CHECK(voiceDurationLimit(Voice::ModelFlute,72,.75f)==10.);
+  CHECK(voiceDurationLimit(Voice::ModelCelesta,72,.75f)==1.6);
+  CHECK(voiceDurationLimit(Voice::ModelGlockenspiel,72,.75f)==1.8);
+  CHECK(voiceDurationLimit(Voice::ModelChimes,72,.75f)==2.5);
+  CHECK(std::abs(voiceDurationLimit(Voice::ModelCelesta,73,.75f)-1.6*std::exp2(-1./12))<1e-9);
+  CHECK(voiceDurationLimit(Voice::ModelKit,42,.75f)==.12);
+  CHECK(voiceDurationLimit(Voice::ModelKit,46,.75f)==.65);
+  CHECK(voiceDurationLimit(Voice::ModelSnare,60,.75f)==.6);
+  for (const auto voice : {Voice::DampedHarp,Voice::FeltPiano,Voice::MandolinTrio,
+                           Voice::Mallets,Voice::PizzStrings}) {
+    for (float touch : {0.f,1.f}) {
+      CAPTURE(voice,touch);
+      const auto note=performanceNote({61},440,rate,{voice,touch},10*rate,0);
+      REQUIRE(note.frames>0);
+      CHECK(std::abs(voiceDurationLimit(voice,61,touch)*rate-double(note.frames))<2.);
+    }
   }
 }
 

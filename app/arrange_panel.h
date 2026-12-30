@@ -21,7 +21,9 @@ struct ArrangePanel {
   // Step entry can move the selection before the mixer receives Listen.
   int listenTick() { return std::exchange(auditionTick,std::nullopt).value_or(tick); }
   int fromBar = 1, throughBar = 4, destination = 5;
-  enum PassageEdit { Copy, Transpose, Dynamics, ChangeStyle };
+  enum PassageEdit { Copy, Transpose, Dynamics, ChangeStyle, Tempo };
+  int firstBpm = 112, lastBpm = 112;
+  bool clearTempo = false;
   int passageEdit = Copy, semitones = 2, firstTouch = 45, lastTouch = 90, passageStyle = Swell;
   bool pitchRejected = false;
   bool singleTrack = false, useRange = false, follow = true, reveal = true;
@@ -126,13 +128,14 @@ struct ArrangePanel {
   const char* mixHint() const {
     const auto range=playbackRange();
     const int first=range.first*8, last=range.end*8;
+    const BeatGrid timing(score,48000);
     bool notes=false, inRange=false;
     for (int t=0;t<score.tracks();++t) {
       const auto& part=score.parts[t];
       for (int i=0;i<score.bars*8;++i) {
         if (!part.at(i).root) continue;
         notes=true;
-        if (i>=last || (i<first && !score.carriesInto(t,i,first))) continue;
+        if (i>=last || (i<first && !timing.carriesInto(score,t,i,first,true))) continue;
         if (score.audible(t)) return nullptr;
         inRange=true;
       }
@@ -192,26 +195,45 @@ struct ArrangePanel {
       ImGui::SetNextItemWidth(-1);
       return ImGui::SliderInt(id,&value,lo,hi,label,ImGuiSliderFlags_AlwaysClamp);
     };
+    const int oldFirst=fromBar, oldLast=throughBar;
     if (slider("##from",fromBar,1,score.bars,"First bar %d")) pitchRejected=false;
     throughBar=std::max(fromBar,throughBar);
     if (slider("##through",throughBar,fromBar,score.bars,"Last bar %d")) pitchRejected=false;
     ImGui::Checkbox("Play this range only",&useRange);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Loop repeats the range. WAV export always uses the full score.");
     ImGui::Separator();
-    constexpr const char* tools[]={"Copy bars","Transpose","Shape dynamics","Set style"};
+    constexpr const char* tools[]={"Copy bars","Transpose","Shape dynamics","Set style","Shape tempo"};
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::Combo("##passage-edit",&passageEdit,tools,IM_ARRAYSIZE(tools))) pitchRejected=false;
-    if (score.tracks()>1 && ImGui::Checkbox("Selected track only",&singleTrack)) pitchRejected=false;
-    const int part=singleTrack || score.tracks()==1 ? track : -1;
+    const bool changed=ImGui::Combo("##passage-edit",&passageEdit,tools,IM_ARRAYSIZE(tools));
+    if (changed) pitchRejected=false;
+    if (passageEdit==Tempo && (changed || oldFirst!=fromBar || oldLast!=throughBar || ImGui::IsWindowAppearing())) {
+      firstBpm=score.bpmAt(8*(fromBar-1));
+      lastBpm=score.bpmAt(8*throughBar-1);
+      clearTempo=false;
+    }
+    if (passageEdit!=Tempo && score.tracks()>1 && ImGui::Checkbox("Selected track only",&singleTrack)) pitchRejected=false;
+    const int part=passageEdit!=Tempo && singleTrack && score.tracks()>1 ? track : -1;
     const int from=fromBar-1, count=throughBar-from;
-    if (part>=0) ImGui::TextWrapped("Track %d  /  %s",track+1,trackSound(score.parts[track]));
+    if (passageEdit==Tempo) ImGui::TextWrapped("All tracks  /  Base tempo %d BPM",score.bpm);
+    else if (part>=0 || score.tracks()==1) ImGui::TextWrapped("Track %d  /  %s",track+1,trackSound(score.parts[track]));
     else ImGui::TextWrapped("All %d tracks, including muted parts",score.tracks());
     bool enabled=true;
     if (passageEdit==Copy) {
       destination=std::clamp(destination,1,maxBars-count+1);
       slider("##dest",destination,1,maxBars-count+1,"Copy to bar %d");
-      ui::caption("Overwrites destination notes. Undo is available.");
+      ui::caption(part<0 ? "Copies notes and tempo, replacing the destination." :
+                          "Copies notes only. The destination tempo stays the same.");
       enabled=destination!=fromBar;
+    } else if (passageEdit==Tempo) {
+      ImGui::Checkbox("Use base tempo",&clearTempo);
+      ImGui::BeginDisabled(clearTempo);
+      slider("##first-bpm",firstBpm,48,200,"First %d BPM");
+      slider("##last-bpm",lastBpm,48,200,"Last %d BPM");
+      ImGui::EndDisabled();
+      ui::caption(clearTempo ? "Removes tempo changes in these bars." :
+        "The tempo changes on each eighth note. Set both speeds alike for a steady tempo.");
+      if (clearTempo) enabled=std::any_of(score.tempo.begin()+8*from,score.tempo.begin()+8*throughBar,
+                                         [](int speed){return speed!=0;});
     } else {
       if (passageEdit==ChangeStyle) {
         ImGui::SetNextItemWidth(-1);
@@ -236,6 +258,12 @@ struct ArrangePanel {
         slider("##first-touch",firstTouch,0,100,"First touch %d%%");
         slider("##last-touch",lastTouch,0,100,"Last touch %d%%");
         ui::caption("Replaces touch from the first attack to the last. A single attack uses First touch.");
+      } else if (passageStyle==LetRing) {
+        ui::caption("Notes can overlap until their written hold or natural release ends.");
+      } else if (passageStyle==Breath) {
+        ui::caption("Tapers the phrase and leaves space before the next attack.");
+      } else if (passageStyle==Marcato) {
+        ui::caption("A strong attack settles into a shorter, softer body.");
       } else if (chordsOnly) {
         ui::caption("Rolls each chord from one end to the other. Leaves single notes unchanged.");
       } else if (passageStyle>=Swell && passageStyle<=Diminuendo) {
@@ -246,11 +274,12 @@ struct ArrangePanel {
       if (!notes) ImGui::TextWrapped("%s",chordsOnly ? "No chords start in these bars." : "No matching notes start in these bars.");
     }
     ImGui::BeginDisabled(!enabled);
-    constexpr const char* actions[]={"Copy bars","Apply transpose","Apply dynamics","Apply style"};
+    constexpr const char* actions[]={"Copy bars","Apply transpose","Apply dynamics","Apply style","Apply tempo"};
     if (ImGui::Button(actions[passageEdit])) {
       if (passageEdit==Copy) score.copyBars(from,count,destination-1,part);
       else if (passageEdit==Transpose) pitchRejected=!score.transposeBars(from,count,semitones,part);
       else if (passageEdit==ChangeStyle) score.setStyle(from,count,passageStyle,part);
+      else if (passageEdit==Tempo) score.shapeTempo(from,count,clearTempo ? 0 : firstBpm,clearTempo ? 0 : lastBpm);
       else score.rampTouch(from,count,firstTouch,lastTouch,part);
       if (!pitchRejected) {
         tick=8*(passageEdit==Copy ? destination-1 : from);
@@ -262,6 +291,7 @@ struct ArrangePanel {
   }
 
   void grid(int playing) {
+    const BeatGrid timing(score,48000);
     const float u=ui::unit();
     const float gap=std::round(5*u);
     const auto width=ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ScrollbarSize;
@@ -357,9 +387,8 @@ struct ArrangePanel {
           if (i%8==0) draw->AddLine({a.x-2,a.y+3},{a.x-2,b.y-3},IM_COL32(136,159,175,142),1);
           if (!cell.root) {
             for (int j=i-1; j>=0 && j>=i-2*maxLength; --j) {
-              if (part.at(j).root) {
-                if (score.carriesInto(t,j,i))
-                  draw->AddLine({a.x,b.y-5},{b.x-3,b.y-5},ImGui::GetColorU32(audible ? c : ui::muted),2);
+              if (part.at(j).root && timing.carriesInto(score,t,j,i)) {
+                draw->AddLine({a.x,b.y-5},{b.x-3,b.y-5},ImGui::GetColorU32(audible ? c : ui::muted),2);
                 break;
               }
             }
@@ -415,6 +444,7 @@ struct ArrangePanel {
       for (const auto& item : voices) {
         const auto* pair=voicePair(item.voice);
         if (pair && modeled(item.voice)) continue;
+        if (item.voice==Voice::FeltPiano) ImGui::SeparatorText("Mutes and felt");
         if (item.voice==Voice::ChamberStrings) ImGui::SeparatorText("Small ensembles");
         const bool here = item.voice == (current ? current->recording : part.voice);
         if (ui::wrappedSelectable(instrumentName(item.voice), here) && !here) {
@@ -512,11 +542,14 @@ struct ArrangePanel {
     ImGui::Combo(ui::field("Style",ui::comboWidth(styles),false).c_str(),&cell.style,styles,IM_ARRAYSIZE(styles),IM_ARRAYSIZE(styles));
     if (ImGui::IsItemHovered()) {
       if (rolledChord(cell.style)) ImGui::SetTooltip("Choose a chord under Voicing to hear the notes enter in order.");
+      else if (cell.style==LetRing) ImGui::SetTooltip("Let the sound continue under later notes on this track.");
+      else if (cell.style==Breath) ImGui::SetTooltip("Leave a short breathing space at the end of the note.");
+      else if (cell.style==Marcato) ImGui::SetTooltip("Emphasize the attack, then soften and release early.");
       else ImGui::SetTooltip("Try Swell on a held note, or Roll up and Roll down on a chord.");
     }
     ImGui::SliderInt(ui::field("Beats",180*ui::unit(),false).c_str(),&cell.length,0,maxLength,
                      cell.length ? "%d" : "1/2",ImGuiSliderFlags_AlwaysClamp);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ends at the next note or the sample's natural release.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Let ring allows overlapping notes. Other styles stop at the next attack.");
     ui::sameLineIfFits(150*ui::unit()+ui::buttonWidth("Touch"));
     ImGui::SliderInt(ui::field("Touch",150*ui::unit(),false).c_str(),&cell.touch,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
     if (lastStep()) ui::caption(score.bars==maxBars ? "Last step of the score." : "Last step. Add bars to continue.");
@@ -524,7 +557,7 @@ struct ArrangePanel {
     else ui::caption("Choose a piano key. & marks the eighth note between beats.");
   }
 
-  Action draw(bool rendering, bool preview, int playing, float progress=0) {
+  Action draw(bool rendering, bool preview, int playing, float progress=0, int playingBpm=0) {
     Action action=Action::None;
     auditionTick.reset();
     const auto& io=ImGui::GetIO();
@@ -584,6 +617,7 @@ struct ArrangePanel {
     ImGui::AlignTextToFramePadding();
     ui::caption("4/4");
     slider("##bpm",score.bpm,48,200,"%d BPM",175);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Base tempo. Use Passage > Shape tempo to change individual bars.");
     slider("##bars",score.bars,1,maxBars,score.bars==1 ? "%d bar" : "%d bars",155);
     clampSelection();
     if (gridKeys) editKeys();
@@ -592,7 +626,13 @@ struct ArrangePanel {
     slider("##hall",score.hall,0,100,"Hall %d%%",140);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add stereo reflections. Set to 0 for a dry mix.");
     char info[96];
-    std::snprintf(info,sizeof info,"%.1f seconds",score.beatCount()*60./score.bpm);
+    const BeatGrid timing(score,48000);
+    const double seconds=timing.frame[8*score.bars]/48000.;
+    if (playingBpm>0)
+      std::snprintf(info,sizeof info,"%.1f seconds  /  Playing %d BPM",seconds,playingBpm);
+    else if (std::any_of(score.tempo.begin(),score.tempo.begin()+8*score.bars,[](int bpm){return bpm!=0;}))
+      std::snprintf(info,sizeof info,"%.1f seconds  /  Cell %d BPM",seconds,score.bpmAt(tick));
+    else std::snprintf(info,sizeof info,"%.1f seconds",seconds);
     ui::sameLineIfFits(ImGui::CalcTextSize(info).x);
     ImGui::TextUnformatted(info);
     if (score!=saved) {

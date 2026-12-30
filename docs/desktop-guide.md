@@ -57,7 +57,9 @@ At the end of the piece, increase the bar count to keep writing.
   An **&** is the eighth note halfway to the next beat.
 - A dash means no new attack. A line below the dash means the previous
   note continues. **Beats** sets a maximum duration of half a beat
-  or 1 to 8 whole beats. A new note on the same part ends the hold.
+  or 1 to 8 whole beats. The next attack normally ends the hold.
+  Use **Let ring** on the earlier note to let it overlap the next one.
+  The note still fades when the instrument runs out of sound.
 - **Voicing** turns a single pitch into a chord. **Hear** plays the
   selected cell alone. **Copy next** copies it one cell to the right.
   **Clear beat** removes the selected attack.
@@ -65,6 +67,9 @@ At the end of the piece, increase the bar count to keep writing.
   **Staccato** for short notes, **Accent** for emphasis and **Tremolo**
   for repeated attacks. Try tremolo with **Mandolin A-50**. A long hold
   alone lets a plucked note fade naturally.
+- Use **Breath** on the last note of a wind phrase for a gentle release
+  and a short pause. **Marcato** gives a strong attack and leaves the
+  last fifth of the note empty. Try it on repeated brass notes.
 - **Clear notes** clears every part, including hidden bars, and keeps
   the instruments and mix settings. **Blank** starts over with one
   piano track. **Ctrl+Z** restores the previous score.
@@ -114,9 +119,11 @@ recording paused while the mix continues.
 3. To repeat written music, choose **Copy bars** and set **Copy to bar** to the first destination
    bar. Select **Selected track only** for one part, or leave it clear
    for the whole ensemble. **Copy bars** overwrites destination notes and
-   extends the score if needed. Undo works even when the ranges overlap.
+   extends the score if needed. Copying all tracks also replaces the
+   destination tempo changes. A single part keeps the destination tempo.
+   Undo works even when the ranges overlap.
 
-Use the menu below the range to make other edits. **Selected track only**
+Use the menu below the range to edit notes. **Selected track only**
 limits the change to the current part. Leave it clear to include all
 tracks, even muted ones. Only notes starting inside the range change.
 
@@ -140,7 +147,29 @@ keeps the current playback position visible. Moving manually turns it off.
 Reducing the number of bars hides later music. Increase the count to
 bring it back, even after saving and reopening the file.
 
+### Speed up or slow down together
+
+1. In **Passage**, choose the first and last bars, then **Shape tempo**.
+2. Set **First BPM** to 104 and **Last BPM** to 80. Choose **Apply tempo**.
+   All parts slow down together in eighth-note steps. Set both numbers
+   equal to hold a steady tempo in those bars.
+3. Press **Space** to hear the change. **Playing** shows the tempo of the
+   take you hear. While stopped, **Cell** shows the selected eighth's
+   tempo when the score has tempo changes. Restart the mix to hear edits.
+
+The main BPM slider sets the tempo for unmarked bars. To return a passage
+to that setting, check **Use base tempo** and choose **Apply tempo**.
+The range also remembers notes and **Hall** reflections that begin just
+before it. **Hear** still isolates the selected attack.
+
 ### Explore the examples
+
+Open **Glass-Garden.mmusic**. Solo **Felt piano** and listen to the
+overlapping notes in bar 1. Add the other parts back to hear **Damped
+harp** answer the piano, **Muted strings** enter in bar 3 and **Muted
+trumpet** enter in bar 5 and return in bar 17. The ending slows to 62 BPM.
+These four sounds use the existing recordings. Look under **Mutes and
+felt** in Music & tuner and try a soft touch, then a firm one.
 
 Open **First-Frost.mmusic** to hear four of the ten small ensembles.
 In bar 1 the flute holds the note after the harp attack. Low strings
@@ -247,11 +276,12 @@ mmathen --players ./players.txt --builder-load "cello:Warm"
 
 Keep both the score and the WAV if you want to edit the music later.
 Open a score with **Open score**, **Arrange → Open** or drag it onto the
-window. This build opens versions 1 through 5. Save under a new name
+window. This build opens versions 1 through 6. Save under a new name
 to keep a copy for an older app. The app checks hidden edits too.
 
 | Score contains | Earliest format used when saving |
 |---|---|
+| Tempo changes, Let ring, Marcato, Breath, Felt piano, Muted strings, Muted trumpet or Damped harp | Version 6, newer than revision 14 |
 | Low strings, Horn and winds, Flute and harp, Flute and violins, a note swell, crescendo, diminuendo or rolled chord | Version 5, newer than revision 13 |
 | Other small ensembles, more than 24 tracks or edits beyond bar 64 | Version 4 |
 | Auto, a modeled voice or saved player settings | Version 3 |

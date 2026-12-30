@@ -293,6 +293,7 @@ struct Job {
   WavData mix;
   bool mixExport = false;
   int mixBeats = 0, mixStart = 0, mixRate = 0;
+  app::music::BeatGrid mixGrid;
   std::vector<float> track;
   std::size_t frames = 0;
   double rate = 0.0;
@@ -355,6 +356,7 @@ struct App {
   app::music::ArrangePanel arrangement;
   bool confirmClose = false, discardAndQuit = false;
   int playingBeats = 0, playingFirstTick = 0;
+  app::music::BeatGrid playingGrid;
   int textZoom = 100;
   app::help::Panel help;
   int dragBand = -1;
@@ -1243,6 +1245,7 @@ struct App {
     const int fs = j->mixExport ? 48000 : std::min(48000,spec.freq);
     j->thread = std::thread([j, path, fs, range, note, score=arrangement.score] {
       try {
+        j->mixGrid = app::music::BeatGrid(score,fs);
         j->mix = app::music::renderArrangement(score, 440, fs, j->cancelled, range,
                                                 &j->renderProgress, note);
         j->ok = j->mix.frames != 0;
@@ -1270,6 +1273,7 @@ struct App {
     } else if (j.ok && arrangeView && j.sourceGeneration == trackGeneration) {
       playingBeats = j.mixBeats;
       playingFirstTick = j.mixStart;
+      playingGrid = j.mixGrid;
       SDL_LockAudioStream(play);
       e().swapPreview(j.mix.samples, j.mixRate, true, playingBeats && arrangement.repeat,
                       static_cast<int>(j.mix.rate.value()));
@@ -3531,7 +3535,8 @@ struct App {
     if (preview && playingBeats) {
       SDL_LockAudioStream(play);
       if (e().previewing.load() && e().toneFrames() > 0) {
-        playing = playingFirstTick + static_cast<int>(e().tonePos * (2*playingBeats) / e().toneFrames());
+        playing = playingGrid.tickAt(playingFirstTick,playingFirstTick+2*playingBeats,
+                                     double(e().tonePos)/e().toneFrames());
         if (!e().stopFrames) e().repeatTone = arrangement.repeat;
       }
       SDL_UnlockAudioStream(play);
@@ -3548,7 +3553,8 @@ struct App {
     static const SDL_DialogFileFilter wav[] = {{"WAV audio", "wav"}};
     const bool rendering = job && job->kind==Job::Arrange;
     const bool repeat = arrangement.repeat;
-    const auto action = arrangement.draw(rendering, preview, playing, rendering ? job->renderProgress.load() : 0);
+    const auto action = arrangement.draw(rendering, preview, playing, rendering ? job->renderProgress.load() : 0,
+                                         playing>=0 ? playingGrid.tempo[playing] : 0);
     if (playing>=0 && repeat!=arrangement.repeat) {
       SDL_LockAudioStream(play);
       if (!e().stopFrames) e().repeatTone=arrangement.repeat;
