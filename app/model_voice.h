@@ -13,7 +13,7 @@ struct ModelRoot {
 };
 
 // Upper bound at concert pitch, without rendering a player on the UI thread.
-double modelDurationLimit(Voice voice, int midi);
+double modelDurationLimit(Voice voice, int midi, bool longDecay=true);
 std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player,
                                            bool longDecay = false);
 }  // namespace app::music

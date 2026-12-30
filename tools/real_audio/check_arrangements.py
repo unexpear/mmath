@@ -15,7 +15,7 @@ def bar_ends(source, bpm, bars):
     tempo = {}
     if isinstance(source, Path):
         lines = source.read_text(encoding="utf-8").splitlines()
-        if lines[0].startswith("MMathEn-6 "):
+        if lines[0].startswith(("MMathEn-6 ", "MMathEn-7 ")):
             for line in lines[2:2 + int(lines[1])]:
                 tick, value = map(int, line.split())
                 tempo[tick] = value
@@ -88,6 +88,7 @@ def main():
         render(scores / "Harbor-Lights.mmusic", "Harbor-Lights", 120, 32, 80)
         render(scores / "First-Frost.mmusic", "First-Frost", 96, 8, 20)
         render(scores / "Glass-Garden.mmusic", "Glass-Garden", 100, 12, 24)
+        render(scores / "Willow-Dance.mmusic", "Willow-Dance", 108, 14, 32)
 
         # One event on the final eighth of every bar, all on the last track.
         full = work / "long.mmusic"

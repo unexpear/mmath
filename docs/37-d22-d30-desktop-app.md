@@ -276,6 +276,10 @@ adds low strings, horn and winds, flute and harp, and flute and violins.
 [Glass Garden](../examples/arrangements/Glass-Garden.mmusic) combines
 felt piano, muted strings, muted trumpet and damped harp in a 12-part
 score with a gradual slowdown in the closing bars.
+[Willow Dance](../examples/arrangements/Willow-Dance.mmusic) features
+the **Section players** across 32 bars. The duos combine two recordings
+and the choirs combine three. Each recording enters at a slightly
+different time and varies in pitch around the same written note.
 [River Suite](../examples/arrangements/River-Suite.mmusic)
 is a three-minute piece with 24 tracks and 64 bars. Open the score or
 drop it on the app. For shorter examples, try
@@ -304,8 +308,9 @@ drop it on the app. For shorter examples, try
    turn it off. Under **Passage**, set the first and last bars, choose
    a destination, and click **Copy bars**. The copy overwrites notes at
    the destination and extends the score if needed. Check **Selected
-   track only** to copy a single part. Use **Ctrl Z** and **Ctrl Y** to
-   undo and redo edits.
+   track only** to copy a single part. In a one-track score, **Keep
+   destination tempo** copies notes without replacing tempo marks.
+   Use **Ctrl Z** and **Ctrl Y** to undo and redo edits.
 5. For a key change, select **Transpose** under **Passage**. The whole
    edit is rejected if any chord tone would fall outside A0–C8. Unpitched
    percussion keeps its key mapping. **Shape dynamics** interpolates touch
@@ -343,6 +348,18 @@ until its written end or natural decay. **Breath** tapers a note and
 leaves a quarter of its length free, up to 140 ms. **Marcato** emphasizes
 the attack, eases back and releases after four fifths of the written span.
 
+**Vibrato** leaves the first 100 ms alone, then varies pitch on sustained
+notes. Touch controls speed and depth. Unpitched percussion keeps its
+original sound. **Tenuto** emphasizes the sustained part of the note.
+**Spiccato** lifts the bow after half the written span or 140 ms,
+whichever comes first.
+
+At **Swing** 50% the eighths follow the tempo marks exactly. Higher
+values delay each **&** by borrowing time from the second eighth. Try
+67% for a long-short triplet rhythm. Even at the maximum of 75%, each
+numbered beat starts at its original time. The cursor, one-note previews,
+passage playback and full export use the same timing.
+
 Raise **Humanize** to vary entrances, tone and emphasis. The variations
 repeat on each playback and export. **Hall** adds stereo reflections.
 Set it to zero for a dry mix.
@@ -359,7 +376,12 @@ when you change the tempo while listening. Press **Stop** or Space to end playba
 underlying recording resumes after the mix. Press **Play mix** again to
 hear edits made during playback.
 
-**Save** uses version 6 for tempo marks, the four sounds in **Mutes
+**Save** uses version 7 for Swing above 50%, Section players, Vibrato,
+Tenuto or Spiccato. The header appends an integer swing percentage
+(50–75) after Hall. The rest of the layout follows version 6. Revision
+15 opens scores through version 6. Older scores default to 50% swing.
+
+Version 6 covers tempo marks, the four sounds in **Mutes
 and felt**, Let ring, Marcato or Breath. After the header, a count
 precedes that many pairs of zero-based eighth-note index and BPM.
 Each entry sets one eighth, including in hidden bars. Unmarked eighths
@@ -374,7 +396,7 @@ beyond 64, including hidden edits. Version 4 supports 48 tracks and 1,024
 eighth notes per track. The size limit is 2 MiB. Versions 1–3 still open
 with their original bounds. Smaller scores using earlier voices keep
 version 3 for automatic parts, models and saved player settings, and
-version 2 otherwise. Each track in versions 3 through 6 includes a field count after its event count, followed by
+version 2 otherwise. Each track in versions 3 through 7 includes a field count after its event count, followed by
 quoted player keys and numeric values. An automatic part prefixes the
 recording name with `Auto `. Existing names keep their original meaning.
 Player settings stay with the track while comparing sources and take

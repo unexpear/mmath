@@ -7,13 +7,15 @@
 
 namespace app::music {
 inline constexpr int maxParts = 48, maxBars = 128, maxBeats = 4*maxBars, maxLength = 8;
+// At maximum swing and tempo a legato release can cross one more eighth.
+inline constexpr int carryTicks = 2*maxLength+1;
 // Stored as numbers in score files. Append new styles after the existing ones.
 enum Articulation { Natural, Legato, Staccato, Accent, Tremolo,
                     Swell, Crescendo, Diminuendo, RollUp, RollDown,
-                    LetRing, Marcato, Breath };
+                    LetRing, Marcato, Breath, Vibrato, Tenuto, Spiccato };
 inline constexpr const char* styles[] = {"Natural", "Legato", "Staccato", "Accent", "Tremolo",
                                          "Swell", "Crescendo", "Diminuendo", "Roll up", "Roll down",
-                                         "Let ring", "Marcato", "Breath"};
+                                         "Let ring", "Marcato", "Breath", "Vibrato", "Tenuto", "Spiccato"};
 constexpr bool rolledChord(int style) { return style==RollUp || style==RollDown; }
 
 struct Beat {
@@ -51,6 +53,7 @@ struct Arrangement {
   int humanize = 0, hall = 0;
   // Zero follows the main tempo. Explicit BPMs belong to the whole ensemble.
   std::array<int,2*maxBeats> tempo{};
+  int swing = 50; // Percentage of a steady beat before the second eighth.
   int bpmAt(int tick) const { return tempo[tick] ? tempo[tick] : bpm; }
   bool shapeTempo(int from, int count, int start, int finish);
   bool operator==(const Arrangement&) const = default;

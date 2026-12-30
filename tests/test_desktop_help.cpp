@@ -24,6 +24,11 @@ TEST_CASE("Help search recognizes workflow terms in any order and case", "[deskt
   CHECK(first("ritardando")==Passages);
   CHECK(first("let ring")==Notes);
   CHECK(first("marcato")==Notes);
+  CHECK(first("spiccato")==Notes);
+  CHECK(first("vibrato tenuto")==Notes);
+  CHECK(first("swing triplet")==Orchestra);
+  CHECK(first("violin duo")==Instruments);
+  CHECK(first("horn choir")==Instruments);
   CHECK(first("muted trumpet")==Instruments);
   CHECK(first("no sound")==Sound);
   CHECK(first("physical model")==Builder);

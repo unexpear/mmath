@@ -54,7 +54,7 @@ At the end of the piece, increase the bar count to keep writing.
 ### Read and edit the grid
 
 - Each row is an instrument part. Each bar has four numbered beats.
-  An **&** is the eighth note halfway to the next beat.
+  The **&** marks the second eighth of each beat. **Swing** moves it later.
 - A dash means no new attack. A line below the dash means the previous
   note continues. **Beats** sets a maximum duration of half a beat
   or 1 to 8 whole beats. The next attack normally ends the hold.
@@ -70,6 +70,10 @@ At the end of the piece, increase the bar count to keep writing.
 - Use **Breath** on the last note of a wind phrase for a gentle release
   and a short pause. **Marcato** gives a strong attack and leaves the
   last fifth of the note empty. Try it on repeated brass notes.
+- Try **Vibrato** on a held violin or flute note. The pitch starts to
+  move after the attack. Raise **Touch** for a faster, wider vibrato.
+  **Tenuto** gives weight to the full note. **Spiccato** lifts the bow
+  quickly between notes. Try it on a run of eighths.
 - **Clear notes** clears every part, including hidden bars, and keeps
   the instruments and mix settings. **Blank** starts over with one
   piano track. **Ctrl+Z** restores the previous score.
@@ -104,6 +108,7 @@ change the selection without reordering anything.
 | Level and Pan | Lower accompaniment until the melody is clear. Negative pan moves left, positive moves right. |
 | Mute and Solo | Solo one part to check it. Click Solo again to restore the other parts and their mute settings. |
 | Humanize | Small variations in entrances, attack and emphasis. They repeat consistently on export. |
+| Swing | 50% gives straight eighths. At 67%, the first eighth lasts about twice as long as the second. The beat and bar lengths stay fixed. |
 | Hall | Stereo room reflections. Start low and add more if the parts feel disconnected. |
 
 **Play mix** plays the score as it was when you pressed the button.
@@ -120,7 +125,8 @@ recording paused while the mix continues.
    bar. Select **Selected track only** for one part, or leave it clear
    for the whole ensemble. **Copy bars** overwrites destination notes and
    extends the score if needed. Copying all tracks also replaces the
-   destination tempo changes. A single part keeps the destination tempo.
+   destination tempo changes. A selected part keeps the destination tempo.
+   With one track, use **Keep destination tempo** to copy only the notes.
    Undo works even when the ranges overlap.
 
 Use the menu below the range to edit notes. **Selected track only**
@@ -163,6 +169,16 @@ The range also remembers notes and **Hall** reflections that begin just
 before it. **Hear** still isolates the selected attack.
 
 ### Explore the examples
+
+Open **Willow-Dance.mmusic** and loop bars 1–4. Solo **Violin duo**.
+Follow the quick **Spiccato** strokes into the sustained **Vibrato** in
+bar 2. Choose **Solo violin** and set **Source** to **Recording** to
+compare the original sound. Undo both changes to return to the duo.
+Turn Solo off and move **Swing** from 62% to 50% to hear how the
+mandolin lines up with the violins. Undo and play the whole piece.
+The **Flute duo** takes over in bar 9, **Cello choir** and **Horn choir**
+answer each other in bar 17 and the sections come together in bar 25.
+Find all four sounds under **Sound → Section players**.
 
 Open **Glass-Garden.mmusic**. Solo **Felt piano** and listen to the
 overlapping notes in bar 1. Add the other parts back to hear **Damped
@@ -276,11 +292,12 @@ mmathen --players ./players.txt --builder-load "cello:Warm"
 
 Keep both the score and the WAV if you want to edit the music later.
 Open a score with **Open score**, **Arrange → Open** or drag it onto the
-window. This build opens versions 1 through 6. Save under a new name
+window. This build opens versions 1 through 7. Save under a new name
 to keep a copy for an older app. The app checks hidden edits too.
 
 | Score contains | Earliest format used when saving |
 |---|---|
+| Swing above 50%, Section players, Vibrato, Tenuto or Spiccato | Version 7, newer than revision 15 |
 | Tempo changes, Let ring, Marcato, Breath, Felt piano, Muted strings, Muted trumpet or Damped harp | Version 6, newer than revision 14 |
 | Low strings, Horn and winds, Flute and harp, Flute and violins, a note swell, crescendo, diminuendo or rolled chord | Version 5, newer than revision 13 |
 | Other small ensembles, more than 24 tracks or edits beyond bar 64 | Version 4 |

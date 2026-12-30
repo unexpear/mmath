@@ -211,8 +211,10 @@ struct ArrangePanel {
       lastBpm=score.bpmAt(8*throughBar-1);
       clearTempo=false;
     }
-    if (passageEdit!=Tempo && score.tracks()>1 && ImGui::Checkbox("Selected track only",&singleTrack)) pitchRejected=false;
-    const int part=passageEdit!=Tempo && singleTrack && score.tracks()>1 ? track : -1;
+    const bool canLimit=passageEdit==Copy || (passageEdit!=Tempo && score.tracks()>1);
+    if (canLimit && ImGui::Checkbox(score.tracks()==1 ? "Keep destination tempo" : "Selected track only",
+                                    &singleTrack)) pitchRejected=false;
+    const int part=canLimit && singleTrack ? track : -1;
     const int from=fromBar-1, count=throughBar-from;
     if (passageEdit==Tempo) ImGui::TextWrapped("All tracks  /  Base tempo %d BPM",score.bpm);
     else if (part>=0 || score.tracks()==1) ImGui::TextWrapped("Track %d  /  %s",track+1,trackSound(score.parts[track]));
@@ -237,7 +239,7 @@ struct ArrangePanel {
     } else {
       if (passageEdit==ChangeStyle) {
         ImGui::SetNextItemWidth(-1);
-        ImGui::Combo("##passage-style",&passageStyle,styles,IM_ARRAYSIZE(styles),IM_ARRAYSIZE(styles));
+        ImGui::Combo("##passage-style",&passageStyle,styles,IM_ARRAYSIZE(styles),12);
       }
       const bool chordsOnly=passageEdit==ChangeStyle && rolledChord(passageStyle);
       bool notes=false;
@@ -264,6 +266,12 @@ struct ArrangePanel {
         ui::caption("Tapers the phrase and leaves space before the next attack.");
       } else if (passageStyle==Marcato) {
         ui::caption("A strong attack settles into a shorter, softer body.");
+      } else if (passageStyle==Vibrato) {
+        ui::caption("Pitch begins to move after the attack. Try sustained strings or winds.");
+      } else if (passageStyle==Tenuto) {
+        ui::caption("Give each note weight through its full length.");
+      } else if (passageStyle==Spiccato) {
+        ui::caption("Short strokes with a quick lift, like a bouncing bow.");
       } else if (chordsOnly) {
         ui::caption("Rolls each chord from one end to the other. Leaves single notes unchanged.");
       } else if (passageStyle>=Swell && passageStyle<=Diminuendo) {
@@ -386,7 +394,7 @@ struct ArrangePanel {
           auto* draw=ImGui::GetWindowDrawList();
           if (i%8==0) draw->AddLine({a.x-2,a.y+3},{a.x-2,b.y-3},IM_COL32(136,159,175,142),1);
           if (!cell.root) {
-            for (int j=i-1; j>=0 && j>=i-2*maxLength; --j) {
+            for (int j=i-1; j>=0 && j>=i-carryTicks; --j) {
               if (part.at(j).root && timing.carriesInto(score,t,j,i)) {
                 draw->AddLine({a.x,b.y-5},{b.x-3,b.y-5},ImGui::GetColorU32(audible ? c : ui::muted),2);
                 break;
@@ -445,6 +453,7 @@ struct ArrangePanel {
         const auto* pair=voicePair(item.voice);
         if (pair && modeled(item.voice)) continue;
         if (item.voice==Voice::FeltPiano) ImGui::SeparatorText("Mutes and felt");
+        if (item.voice==Voice::ViolinDuo) ImGui::SeparatorText("Section players");
         if (item.voice==Voice::ChamberStrings) ImGui::SeparatorText("Small ensembles");
         const bool here = item.voice == (current ? current->recording : part.voice);
         if (ui::wrappedSelectable(instrumentName(item.voice), here) && !here) {
@@ -539,12 +548,15 @@ struct ArrangePanel {
       ImGui::EndCombo();
     }
     ui::sameLineIfFits(ui::comboWidth(styles)+ui::buttonWidth("Style"));
-    ImGui::Combo(ui::field("Style",ui::comboWidth(styles),false).c_str(),&cell.style,styles,IM_ARRAYSIZE(styles),IM_ARRAYSIZE(styles));
+    ImGui::Combo(ui::field("Style",ui::comboWidth(styles),false).c_str(),&cell.style,styles,IM_ARRAYSIZE(styles),12);
     if (ImGui::IsItemHovered()) {
       if (rolledChord(cell.style)) ImGui::SetTooltip("Choose a chord under Voicing to hear the notes enter in order.");
       else if (cell.style==LetRing) ImGui::SetTooltip("Let the sound continue under later notes on this track.");
       else if (cell.style==Breath) ImGui::SetTooltip("Leave a short breathing space at the end of the note.");
       else if (cell.style==Marcato) ImGui::SetTooltip("Emphasize the attack, then soften and release early.");
+      else if (cell.style==Vibrato) ImGui::SetTooltip("Ease into pitch vibrato. Raise Touch for a wider, quicker pulse.");
+      else if (cell.style==Tenuto) ImGui::SetTooltip("Give the note weight through its full length.");
+      else if (cell.style==Spiccato) ImGui::SetTooltip("Play a short bouncing bow stroke.");
       else ImGui::SetTooltip("Try Swell on a held note, or Roll up and Roll down on a chord.");
     }
     ImGui::SliderInt(ui::field("Beats",180*ui::unit(),false).c_str(),&cell.length,0,maxLength,
@@ -625,6 +637,8 @@ struct ArrangePanel {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Subtle variations in attack, level and entrance timing.");
     slider("##hall",score.hall,0,100,"Hall %d%%",140);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add stereo reflections. Set to 0 for a dry mix.");
+    slider("##swing",score.swing,50,75,"Swing %d%%",150);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delays the second eighth of each beat. 50%% is straight, 67%% gives a triplet feel.");
     char info[96];
     const BeatGrid timing(score,48000);
     const double seconds=timing.frame[8*score.bars]/48000.;

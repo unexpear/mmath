@@ -103,6 +103,7 @@ struct Panel {
           case music::Voice::Harp: ImGui::SeparatorText("Plucked strings"); break;
           case music::Voice::ModelViolin: ImGui::SeparatorText("Physical models"); break;
           case music::Voice::FeltPiano: ImGui::SeparatorText("Mutes and felt"); break;
+          case music::Voice::ViolinDuo: ImGui::SeparatorText("Section players"); break;
           case music::Voice::ChamberStrings: ImGui::SeparatorText("Small ensembles"); break;
           default: break;
         }

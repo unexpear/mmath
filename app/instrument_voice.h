@@ -20,7 +20,8 @@ enum class Voice {
   ModelFlute, ModelClarinet, ModelAltoSax, ModelTrumpet, ModelTrombone,
   ChamberStrings, PizzStrings, DoubleReeds, LowBrass, MandolinTrio, Mallets,
   LowStrings, HornWinds, FluteHarp, FluteViolins,
-  FeltPiano, MutedStrings, MutedTrumpet, DampedHarp
+  FeltPiano, MutedStrings, MutedTrumpet, DampedHarp,
+  ViolinDuo, CelloChoir, FluteDuo, HornChoir
 };
 struct VoiceInfo { Voice voice; const char* name; };
 inline constexpr VoiceInfo voices[] = {
@@ -57,7 +58,9 @@ inline constexpr VoiceInfo voices[] = {
   {Voice::LowStrings, "Low strings"}, {Voice::HornWinds, "Horn and winds"},
   {Voice::FluteHarp, "Flute and harp"}, {Voice::FluteViolins, "Flute and violins"},
   {Voice::FeltPiano, "Felt piano"}, {Voice::MutedStrings, "Muted strings"},
-  {Voice::MutedTrumpet, "Muted trumpet"}, {Voice::DampedHarp, "Damped harp"}
+  {Voice::MutedTrumpet, "Muted trumpet"}, {Voice::DampedHarp, "Damped harp"},
+  {Voice::ViolinDuo, "Violin duo"}, {Voice::CelloChoir, "Cello choir"},
+  {Voice::FluteDuo, "Flute duo"}, {Voice::HornChoir, "Horn choir"}
 };
 
 inline constexpr Voice defaultVoice(int instrument) {
@@ -119,9 +122,9 @@ constexpr const VoicePair* voicePair(Voice voice) {
 }
 
 constexpr double dampedHarpSeconds(double touch) { return .36+.16*touch; }
-// Maximum arranged length in seconds at A4=440 for an explicit source.
+// Maximum arranged length in seconds at A4=440 for explicit and Auto sources.
 // Querying the score must not synthesize a player or render any audio.
-double voiceDurationLimit(Voice voice, int key, float touch);
+double voiceDurationLimit(Voice voice, int key, float touch, bool automatic=false);
 
 struct Performance {
   Voice voice = Voice::Piano;

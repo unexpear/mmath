@@ -188,7 +188,8 @@ paragraphs=[
 'Choose Help or press F1 in any view. Try searching for "no sound" or "shortcuts". Browse results with the up and down arrows. Some topics have a "Go to" button that opens the relevant controls. Press Esc to return to your work. For command-line options, run mmathen --help in a terminal.',
 'Open Quick-start.pdf for a two-page introduction. The full guide is desktop-guide.md in the same folder. In the portable archive, look beside the app. On Ubuntu and Arch, open /usr/share/doc/mmathen/desktop-guide.md. Inside the Flatpak, the guide is at /app/share/doc/mmathen/desktop-guide.md.',
 'In Music & tuner, choose an Instrument to open its controls. Choose Piano or Orchestra for a keyboard. The other choices are General music, Guitar, Bass, Ukulele, Violin, Viola, Cello, Mandolin, Mandola and Double bass.',
-'Use Sound to try 72 choices, including 22 physical models. Mutes and felt offers Felt piano, Muted strings, Muted trumpet and Damped harp. Under Small ensembles you can try ten combinations of recordings. Full orchestra combines strings, woodwinds, brass and percussion. Open Section mix to adjust their levels. Choose Solo to hear one section or Reset mix to restore all four. Use "Hear mix" to preview the balance and "Stop" to end the preview.',
+'Use Sound to try 76 choices, including 22 physical models. Under Section players, try Violin duo, Cello choir, Flute duo and Horn choir. Look under Mutes and felt for Felt piano, Muted strings, Muted trumpet and Damped harp. Under Small ensembles you can try ten combinations of recordings.',
+'Full orchestra combines strings, woodwinds, brass and percussion. Open Section mix to adjust their levels. Choose Solo to hear one section or Reset mix to restore all four. Use "Hear mix" to preview the balance and "Stop" to end the preview.',
 'Playing style adjusts touch and the time between notes in arpeggios and open string previews. Choose Pure tone for a steady tuning reference. See the instrument notice for recording credits.',
 'Press Ctrl + to enlarge the text, Ctrl - to shrink it, or Ctrl 0 to restore the default size.',
 'To practice scales, choose Piano or Orchestra in Music & tuner. Open Scale practice below the keyboard, then select Play up or Play down.',
@@ -200,7 +201,9 @@ paragraphs=[
 'Choose Play mix to listen or press Space to play and stop. To loop a passage, select the first and last bars in the Passage menu, turn on Play this range only and enable Loop.',
 'Use the mixer to adjust the sound, level and pan of each track. Humanize varies timing and emphasis. Hall adds room ambience. Save and reopen a .mmusic project to keep editing. Export WAV saves the full score as 24-bit stereo audio at 48 kHz.',
 'In Arrange, choose an instrument under Sound. Auto selects the lead by pitch and blends compatible sources. For a custom sound, choose Edit player, adjust a setting and press Use on track. First-Frost.mmusic demonstrates four small ensembles, swells and rolled chords.',
-'Open Glass-Garden.mmusic to hear overlapping piano notes and a gradual slowdown. Under Passage, choose Shape tempo and set First BPM and Last BPM for all tracks. Use base tempo clears the selected tempo changes. Try Let ring on a piano arpeggio, Breath at the end of a wind phrase or Marcato on brass. These styles, Mutes and felt sounds and tempo changes require version 6. Older scores keep an earlier format when possible.',
+'Open Glass-Garden.mmusic to hear overlapping piano notes and a gradual slowdown. Under Passage, choose Shape tempo and set First BPM and Last BPM for all tracks. Use base tempo clears the selected tempo changes. Try Let ring on a piano arpeggio, Breath at the end of a wind phrase or Marcato on brass. These styles, Mutes and felt sounds and tempo changes require version 6 or later.',
+'Open Willow-Dance.mmusic to hear the section players in a 14-track arrangement. Set Swing to 50% for even eighth notes or 67% for a triplet feel. Raising Swing up to 75% delays each & without moving the beats.',
+'Try Vibrato on a long violin note, Tenuto to give a held note more weight or Spiccato for short, bouncing bow strokes. These styles, Section players and Swing above 50% require version 7. Older scores keep an earlier format when possible.',
 'Try Copper-and-Cedar.mmusic to hear recorded and modeled parts together. Open Northwind.mmusic or River-Suite.mmusic to edit the example scores. Six-Lanterns.mmusic introduces the small ensembles. Harbor-Lights.mmusic combines them with Auto and custom players over 80 bars. The portable archive includes an arrangements folder beside the app. Ubuntu and Arch install the scores in /usr/share/doc/mmathen/arrangements. In the Flatpak, use /app/share/doc/mmathen/arrangements. Save a copy in your Music folder to keep your changes.']
 guide='\n\n'.join(textwrap.fill(text,width=73,break_on_hyphens=False) for text in paragraphs)
 commands='\n'.join('  mmathen --'+name for name in 'mandolin mandola double-bass orchestra arrange symphony help'.split())
@@ -721,17 +724,19 @@ with tempfile.TemporaryDirectory(dir='.') as d:
  r=export(invalid)
  assert r.returncode==4 and hashlib.sha256(out.read_bytes()).digest()==sha,(r.returncode,r.stderr)
  print('MMathEn-2 score passed. All 24 tracks audible across 64 bars and five playing styles. Track 24 plays 440 Hz on the final eighth note. Out-of-range tick preserved the existing WAV.')
- # Also check half-beat duration by itself, with a clear rest on either side.
+ # The same offbeat moves later with Swing, but the next beat and bar stay fixed.
  short=d/'Eighth.mmusic'
- short.write_text('MMathEn-2 120 1 -1 1 0 0\n"Pure tone" 75 0 0 1\n1 69 -1 0 90 0\n')
- r=export(short)
- assert r.returncode==0,(r.returncode,r.stderr)
- with wave.open(str(out),'rb') as wav:
-  assert wav.getparams()[:4]==(2,3,48000,96000),wav.getparams()
-  raw=wav.readframes(96000)
- left=[int.from_bytes(raw[i:i+3],'little',signed=True) for i in range(0,len(raw),6)]
- assert max(map(abs,left[:12000]+left[24000:]))<20 and max(map(abs,left[14000:21000]))>10000
- print('Isolated half-beat note at 120 BPM stays within frames 12000 through 23999.')
+ for header,first in [('MMathEn-2 120 1 -1 1 0 0\n"Pure tone" 75 0 0 1',12000),
+                      ('MMathEn-7 120 1 -1 1 0 0 75\n0\n"Pure tone" 75 0 0 1 0',18000)]:
+  short.write_text(header+'\n1 69 -1 0 90 0\n')
+  r=export(short)
+  assert r.returncode==0,(r.returncode,r.stderr)
+  with wave.open(str(out),'rb') as wav:
+   assert wav.getparams()[:4]==(2,3,48000,96000),wav.getparams()
+   raw=wav.readframes(96000)
+  left=[int.from_bytes(raw[i:i+3],'little',signed=True) for i in range(0,len(raw),6)]
+  assert max(map(abs,left[:first]+left[24000:]))<20 and max(map(abs,left[first+2000:21000]))>10000
+  print(header.split()[0],'isolated offbeat at 120 BPM stays within frames',first,'through 23999.')
 PY
 # Open each bundled example as an editable score and render the complete WAV.
 for score in packages/MMathEn/arrangements/*.mmusic; do
@@ -746,6 +751,7 @@ import hashlib,math,os,subprocess,tempfile,wave
 exe=Path('packages/mmathen').resolve()
 expected={'Northwind.mmusic':(104,24,20),'River-Suite.mmusic':(84,64,24),
           'First-Frost.mmusic':(96,20,8),'Glass-Garden.mmusic':(100,24,12),
+          'Willow-Dance.mmusic':(108,32,14),
           'Harbor-Lights.mmusic':(120,80,32),'Six-Lanterns.mmusic':(132,20,6),
           'Copper-and-Cedar.mmusic':(112,8,6),'First-Light.mmusic':(104,4,4),'Orchard-Reel.mmusic':(149,4,4)}
 scores=sorted(Path('packages/MMathEn/arrangements').glob('*.mmusic'))
@@ -763,12 +769,15 @@ for src in scores:
   bpm,bars=map(int,meta[1:3])
   tracks=4 if meta[0]=='MMathEn-1' else int(meta[4])
   assert (bpm,bars,tracks)==expected[src.name],src
+  if src.name=='Willow-Dance.mmusic':
+   assert meta[0]=='MMathEn-7' and len(meta)==8 and 50<=int(meta[7])<=75,meta
   info=dict(line.split('=',1) for line in (d/'test.png.txt').read_text().splitlines() if '=' in line)
   assert [int(info[k]) for k in ('arrangeView','bpm','bars','tracks')]==[1,bpm,bars,tracks],info
   with wave.open(str(d/'render.wav'),'rb') as music:
    tempo={}
-   if meta[0]=='MMathEn-6':
+   if meta[0] in ('MMathEn-6','MMathEn-7'):
     tempo=dict(map(int,line.split()) for line in lines[2:2+int(lines[1])])
+   # Swing moves the offbeats within each beat and preserves the total duration.
    n=int(math.fsum(48000*30/tempo.get(t,bpm) for t in range(bars*8))+.5)
    assert music.getparams()[:4]==(2,3,48000,n),music.getparams()
    h=hashlib.sha256()
@@ -984,7 +993,8 @@ while read -r ins panel midi steps; do
         # navigation alone, End can leave focus on a different visible row.
         xdotool key End
         wait_for_ui 5
-        click 342 "$((662 + 23*(steps+1)))"
+        # The Section players heading adds 28 px above the last four rows.
+        click 342 "$((662 + 23*(steps+1) - (steps < -4 ? 28 : 0)))"
       else
         arrows=()
         for ((i=0; i<steps; ++i)); do arrows+=(Down); done
@@ -1058,7 +1068,11 @@ last_sounds = [
     ('Felt piano','felt','piano',60),
     ('Muted strings','muted-strings','piano',60),
     ('Muted trumpet','muted-trumpet','piano',60),
-    ('Damped harp','damped-harp','piano',60)]
+    ('Damped harp','damped-harp','piano',60),
+    ('Violin duo','violin-duo','piano',60),
+    ('Cello choir','cello-choir','piano',60),
+    ('Flute duo','flute-duo','piano',60),
+    ('Horn choir','horn-choir','piano',60)]
 extras = [
     ('Steel guitar','strum','guitar',45),
     ('Grand piano','soft','piano',60),

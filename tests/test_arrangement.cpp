@@ -449,6 +449,64 @@ TEST_CASE("Note dynamics follow the hold and share a cache with ordinary notes",
   CHECK(mix.samples==renderArrangement(s,440,16000,running).samples);
 }
 
+TEST_CASE("Vibrato settles in after the attack and bends pitch both ways", "[arrange][expression]") {
+  Arrangement s;
+  s.bpm=120;
+  s.bars=1;
+  auto& part=s.parts.front();
+  part.voice=Voice::Sine;
+  part.level=30;
+  part.at(0)={69,-1,4,80};
+  const auto plain=renderArrangement(s,440,16000,running).channel(0);
+  part.at(0).style=Vibrato;
+  const auto played=renderArrangement(s,440,16000,running).channel(0);
+  REQUIRE(played.size()==32000);
+  REQUIRE(plain.size()==played.size());
+  CHECK(std::equal(played.begin(),played.begin()+1600,plain.begin()));
+  // Measure complete cycles by interpolating positive zero crossings.
+  double previous=0, low=440, high=440;
+  for (int i=8000;i<28000;++i) {
+    if (played[i-1]>=0 || played[i]<0) continue;
+    const double crossing=i-played[i]/(played[i]-played[i-1]);
+    if (previous) {
+      const double hz=16000/(crossing-previous);
+      low=std::min(low,hz);
+      high=std::max(high,hz);
+    }
+    previous=crossing;
+  }
+  CHECK(low<437);
+  CHECK(low>434);
+  CHECK(high>443);
+  CHECK(high<446);
+  CHECK(played==renderArrangement(s,440,16000,running).channel(0));
+  part.voice=Voice::ModelSnare;
+  const auto drum=renderArrangement(s,440,16000,running);
+  REQUIRE(drum.frames>0);
+  part.at(0).style=Natural;
+  CHECK(drum.samples==renderArrangement(s,440,16000,running).samples);
+}
+
+TEST_CASE("Tenuto carries the full note and spiccato lifts the bow early", "[arrange][expression]") {
+  Arrangement s;
+  s.bpm=120;
+  s.bars=1;
+  auto& part=s.parts.front();
+  part.voice=Voice::Sine;
+  part.level=30;
+  for (int i=0;i<3;++i) part.at(2*i)={69,-1,1,75,std::array{Natural,Tenuto,Spiccato}[i]};
+  const auto played=renderArrangement(s,440,16000,running).channel(0);
+  REQUIRE(played.size()==32000);
+  const auto energy=[&](int beat,int ms) {
+    const auto start=played.begin()+beat*8000+ms*16;
+    return std::inner_product(start,start+320,start,0.);
+  };
+  CHECK(energy(1,400)>1.1*energy(0,400));
+  CHECK(energy(2,30)>energy(0,30));
+  CHECK(energy(2,30)>3*energy(2,110));
+  CHECK(energy(2,150)==0);
+}
+
 TEST_CASE("Rolled chords start on the requested edge and finish together", "[arrange][expression]") {
   Arrangement s;
   s.parts.resize(1);
@@ -562,6 +620,87 @@ TEST_CASE("Tempo changes move the whole ensemble and its playback cursor togethe
   CHECK(renderArrangement(s,440,44100,running).frames==std::size_t(std::lround(44100*seconds)));
 }
 
+TEST_CASE("Swing moves the offbeat and cursor while keeping every downbeat in place", "[arrange][tempo]") {
+  Arrangement s;
+  CHECK(s.swing==50);
+  s.bpm=137;
+  s.bars=maxBars;
+  const BeatGrid straight(s,44100);
+  s.swing=75;
+  const BeatGrid swung(s,44100);
+  for (int t=0;t<8*maxBars;t+=2) {
+    CHECK(swung.frame[t+1]>straight.frame[t+1]);
+    CHECK(swung.frame[t+1]<swung.frame[t+2]);
+    CHECK(swung.frame[t+2]==straight.frame[t+2]);
+  }
+
+  s.bars=2;
+  s.bpm=120;
+  auto& p=s.parts.front();
+  p.voice=Voice::Sine;
+  p.at(9)={69,-1,0};
+  for (int swing:{50,60,75}) {
+    CAPTURE(swing);
+    s.swing=swing;
+    const BeatGrid grid(s,16000);
+    const int delay=80*swing; // One beat is 8000 frames.
+    CHECK(grid.frame[9]==32000+delay);
+    CHECK(grid.tickAt(8,16,(delay-1)/32000.)==8);
+    CHECK(grid.tickAt(8,16,delay/32000.)==9);
+    CHECK(grid.tickAt(8,16,.25)==10);
+    const auto heard=renderArrangement(s,440,16000,running,{},nullptr,{0,9});
+    CHECK(heard.frames==std::size_t(8000-delay));
+    const auto range=renderArrangement(s,440,16000,running,{1,2});
+    REQUIRE(range.frames==32000);
+    const auto onset=range.samples.begin()+2*delay;
+    CHECK(std::all_of(range.samples.begin(),onset,[](double x){return x==0;}));
+    CHECK(std::any_of(onset,onset+320,[](double x){return x!=0;}));
+    CHECK(std::all_of(range.samples.begin()+16000,range.samples.end(),[](double x){return x==0;}));
+  }
+}
+
+TEST_CASE("Swing borrows time from the second eighth even at abrupt tempo changes", "[arrange][tempo]") {
+  Arrangement s;
+  s.swing=75;
+  s.tempo[0]=s.tempo[3]=48;
+  s.tempo[1]=s.tempo[2]=200;
+  const BeatGrid grid(s,16000);
+  // Straight eighths here last 10000 and 2400 frames, then the reverse.
+  CHECK(grid.frame[1]==11200);
+  CHECK(grid.frame[2]==12400);
+  CHECK(grid.frame[3]==19800);
+  CHECK(grid.frame[4]==24800);
+  s.parts[0].voice=Voice::Sine;
+  s.parts[0].at(1)={60,-1,0};
+  CHECK(renderArrangement(s,440,16000,running,{},nullptr,{0,1}).frames==1200);
+}
+
+TEST_CASE("Legato can reach across a short swung eighth into a rehearsal range", "[arrange][tempo][passage]") {
+  Arrangement s;
+  s.bars=4;
+  s.bpm=200;
+  s.humanize=100;
+  auto& p=s.parts.front();
+  p.voice=Voice::Sine;
+  p.level=35;
+  // The first note starts 15 ms late and adds a 100 ms legato release.
+  // The following staccato ends before bar 4, leaving only that release.
+  p.at(7)={58,-1,8,75,Legato};
+  p.at(23)={61,-1,0,75,Staccato};
+  for (int swing:{66,75}) {
+    CAPTURE(swing);
+    s.swing=swing;
+    CHECK(s.carriesInto(0,7,24));
+    CHECK_FALSE(s.carriesInto(0,23,24));
+    const auto full=renderArrangement(s,440,16000,running);
+    const auto last=renderArrangement(s,440,16000,running,{3,4});
+    REQUIRE(full.frames==76800);
+    REQUIRE(last.frames==19200);
+    // Ignore the ten millisecond fade at the start of the range.
+    CHECK(std::equal(last.samples.begin()+320,last.samples.end(),full.samples.begin()+2*57600+320));
+  }
+}
+
 TEST_CASE("Tempo edits copy only with the full score and survive hidden bars", "[arrange][tempo]") {
   const std::string path="test-shape-tempo.mmusic";
   REQUIRE_FALSE(fs::exists(path));
@@ -614,6 +753,59 @@ TEST_CASE("Tempo edits copy only with the full score and survive hidden bars", "
   std::ofstream(path)<<"MMathEn-5 120 1 -1 1 0 0\n\"Flute and harp\" 80 0 0 1 0\n0 60 -1 2 75 "<<LetRing<<"\n";
   CHECK_FALSE(openArrangement(path));
   CHECK(fs::remove(path));
+}
+
+TEST_CASE("Only scores using swing, new players or new strokes need version seven", "[arrange][swing]") {
+  const std::string path="test-swing-players.mmusic";
+  REQUIRE_FALSE(fs::exists(path));
+  Arrangement s;
+  auto roundTrip=[&](const char* expected) {
+    REQUIRE(saveArrangement(s,path));
+    std::string name;
+    std::ifstream(path)>>name;
+    CHECK(name==expected);
+    CHECK(openArrangement(path)==s);
+  };
+  s.swing=67;
+  roundTrip("MMathEn-7");
+  s.swing=50;
+  s.tempo[1]=103;
+  s.parts.front().voice=Voice::FeltPiano;
+  s.parts.front().at(0)={69,-1,1,75,Swell};
+  roundTrip("MMathEn-6");
+  for (auto style:{Vibrato,Tenuto,Spiccato}) {
+    s.parts.back().at(2*maxBeats-1).style=style;
+    roundTrip("MMathEn-7");
+  }
+  s.parts.back().at(2*maxBeats-1)={};
+  for (auto voice:{Voice::ViolinDuo,Voice::CelloChoir,Voice::FluteDuo,Voice::HornChoir}) {
+    s.parts.back().voice=voice;
+    roundTrip("MMathEn-7");
+  }
+  for (int value:{49,76}) {
+    s.swing=value;
+    CHECK_FALSE(s.valid());
+    CHECK_FALSE(saveArrangement(s,path));
+    std::ofstream(path)<<"MMathEn-7 120 1 -1 1 0 0 "<<value<<"\n0\n\"Grand piano\" 80 0 0 0 0\n";
+    CHECK_FALSE(openArrangement(path));
+  }
+  for (auto data:{"\"Violin duo\" 80 0 0 0 0","\"Grand piano\" 80 0 0 1 0\n0 60 -1 1 75 13"}) {
+    std::ofstream(path)<<"MMathEn-6 120 1 -1 1 0 0\n0\n"<<data<<"\n";
+    CHECK_FALSE(openArrangement(path));
+  }
+  CHECK(fs::remove(path));
+}
+
+TEST_CASE("Hear preserves the same snare attack anywhere on the beat grid", "[arrange][expression]") {
+  Arrangement s;
+  s.bpm=120;
+  auto& p=s.parts.front();
+  p.voice=Voice::ModelSnare;
+  p.at(0)=p.at(2)={60,-1,0};
+  const auto first=renderArrangement(s,440,16000,running,{},nullptr,{0,0});
+  const auto later=renderArrangement(s,440,16000,running,{},nullptr,{0,2});
+  REQUIRE(first.frames==4000);
+  CHECK(later.samples==first.samples);
 }
 
 TEST_CASE("Let ring overlaps the next attack but Hear isolates a single note", "[arrange][expression]") {
@@ -702,6 +894,19 @@ TEST_CASE("Rehearsal ranges retain reflections and reject expired holds", "[arra
     CHECK_FALSE(s.carriesInto(0,0,8));
     CHECK_FALSE(renderArrangement(s,440,16000,running,{1,2}).frames);
   }
+}
+
+TEST_CASE("Auto piano stops marking held notes when the recording ends", "[arrange][auto][passage]") {
+  Arrangement s;
+  s.bpm=48;
+  s.bars=2;
+  auto& p=s.parts.front();
+  p.automatic=true;
+  p.at(0)={96,-1,8}; // C7 uses a 2.35 second recording. Bar 2 starts at 5 seconds.
+  CHECK(s.carriesInto(0,0,2));
+  CHECK_FALSE(s.carriesInto(0,0,4));
+  CHECK_FALSE(s.carriesInto(0,0,8));
+  CHECK_FALSE(renderArrangement(s,440,16000,running,{1,2}).frames);
 }
 
 TEST_CASE("Articulations change the performance and reverberation decays in the rests", "[arrange]") {

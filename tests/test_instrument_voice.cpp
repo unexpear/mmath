@@ -234,6 +234,29 @@ TEST_CASE("Flute and harp keep the pluck separate from the held wind", "[voices]
   }
 }
 
+TEST_CASE("Unison players respond to touch and keep their tuning through loop changes", "[voices][ensemble]") {
+  constexpr int rate=24000;
+  for (auto voice : {Voice::ViolinDuo,Voice::CelloChoir,Voice::FluteDuo,Voice::HornChoir}) {
+    CAPTURE(voice);
+    for (double a4 : {430.,450.}) {
+      CAPTURE(a4);
+      const auto held=performanceNote({69},a4,rate,{voice,1.f},5*rate,5);
+      REQUIRE(held.frames==5*rate);
+      CHECK(voiceDurationLimit(voice,69,1.f)==10.);
+      for (int offset : {0,4*rate}) {
+        const double center=component(held,a4,offset);
+        CHECK(center>component(held,app::tuner::frequency(68,a4),offset));
+        CHECK(center>component(held,app::tuner::frequency(70,a4),offset));
+      }
+    }
+    const auto soft=performanceNote({60},440,rate,{voice,0.f},rate,0);
+    const auto firm=performanceNote({60},440,rate,{voice,1.f},rate,0);
+    REQUIRE(soft.frames==rate);
+    REQUIRE(firm.frames==rate);
+    CHECK(energy(firm,0,rate)>2*energy(soft,0,rate));
+  }
+}
+
 TEST_CASE("Muted instruments change the overtone balance while retaining pitch", "[voices][mutes]") {
   constexpr int rate=48000, midi=64;
   const double hz=app::tuner::frequency(midi);
@@ -281,7 +304,8 @@ TEST_CASE("Bows, winds and brass sustain a whole ten-second phrase without gaps"
                      Voice::Woodwinds, Voice::Brass, Voice::Orchestra,
                      Voice::ChamberStrings, Voice::DoubleReeds, Voice::LowBrass,
                      Voice::LowStrings, Voice::HornWinds, Voice::FluteHarp, Voice::FluteViolins,
-                     Voice::MutedStrings, Voice::MutedTrumpet}) {
+                     Voice::MutedStrings, Voice::MutedTrumpet, Voice::ViolinDuo, Voice::CelloChoir,
+                     Voice::FluteDuo, Voice::HornChoir}) {
     CAPTURE(static_cast<int>(voice));
     const int midi = voice == Voice::Piccolo ? 84 : voice == Voice::DoubleBass ? 40 : 60;
     const auto w = performanceNote({midi},442,rate,{voice},frames,3);
@@ -306,7 +330,8 @@ TEST_CASE("Bows, winds and brass sustain a whole ten-second phrase without gaps"
 TEST_CASE("Short attacks speak promptly and alternate takes are repeatable", "[desktop-tuner][voices]") {
   constexpr int rate = 48000, frames = 4320;
   // This clarinet sample has a particularly slow natural onset.
-  for (auto voice : {Voice::Clarinet, Voice::Trumpet, Voice::Violin, Voice::Mandolin}) {
+  for (auto voice : {Voice::Clarinet, Voice::Trumpet, Voice::Violin, Voice::Mandolin,
+                     Voice::ViolinDuo, Voice::CelloChoir, Voice::FluteDuo, Voice::HornChoir}) {
     CAPTURE(static_cast<int>(voice));
     const auto original = performanceNote({77},440,rate,{voice},frames,0);
     REQUIRE(original.frames == frames);
@@ -497,6 +522,25 @@ TEST_CASE("Automatic plucks preserve recorded tails and low rate kit hits are un
     REQUIRE(high.frames>500);
     CHECK(energy(high,0,500)>1e-10);
   }
+}
+
+TEST_CASE("Auto duration follows the selected lead through a long hold", "[voices][models][auto]") {
+  constexpr int rate=24000;
+  // Extended model, fallback to the longer sample, recorded lead and
+  // a key outside the calibration table.
+  for (const auto& [voice,key] : {std::pair{Voice::PizzBass,43},std::pair{Voice::Harp,60},
+                                  std::pair{Voice::Glockenspiel,84},std::pair{Voice::Piano,96}}) {
+    CAPTURE(voice,key);
+    Performance p{voice};
+    p.automatic=true;
+    const auto note=performanceNote({key},440,rate,p,10*rate,0);
+    REQUIRE(note.frames>0);
+    const double limit=voiceDurationLimit(voice,key,p.touch,true);
+    // Model normalization may trim a few milliseconds of initial silence.
+    CHECK(std::abs(limit-double(note.frames)/rate)<.005);
+  }
+  CHECK(voiceDurationLimit(Voice::Violin,60,.75f,true)==10.);
+  CHECK(voiceDurationLimit(Voice::Mandolin,60,.75f,true)==0.);
 }
 
 TEST_CASE("Explicit voice limits follow pitch, damping and the longest active ensemble seat", "[voices]") {

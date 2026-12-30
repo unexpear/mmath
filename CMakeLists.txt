@@ -443,7 +443,15 @@ if(MMATHEN_BUILD_APP)
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG f1cc2ae15e53a861a874c3034aae6798fde194ab
     GIT_SHALLOW TRUE)
-  FetchContent_MakeAvailable(SDL3 imgui)
+  # SDL 3.4.16 double-escapes quotes in its .note.dlopen compile check.
+  # Preserving both backslashes makes a working ELF toolchain fail the probe.
+  block()
+    if(POLICY CMP0219 AND NOT DEFINED CMAKE_POLICY_DEFAULT_CMP0219)
+      set(CMAKE_POLICY_DEFAULT_CMP0219 OLD)
+    endif()
+    FetchContent_MakeAvailable(SDL3)
+  endblock()
+  FetchContent_MakeAvailable(imgui)
 
   add_library(mmathen_imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp

@@ -16,6 +16,10 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
 - **Write music** with **Arrange → Blank**. Set **Step entry** to
   **Beat** and click a melody on the piano. Press **Space** to listen.
   Use **Passage** to copy bars, transpose a phrase or add a crescendo.
+- **Hear a small section** in [Willow Dance](examples/arrangements/Willow-Dance.mmusic).
+  The violin duo passes the tune to two flutes in bar 9. Listen for the
+  cellos and horns in bar 17. Set **Swing** from 62% to 50% and replay
+  the opening to hear the same notes with straight eighths.
 - **Slow down the ending** in [Glass Garden](examples/arrangements/Glass-Garden.mmusic).
   Listen for the overlapping felt piano notes and the muted trumpet
   entrance in bar 5. Select bars 21–24 under **Passage → Shape tempo**,
@@ -45,9 +49,9 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
 
 Save a `.mmusic` score to keep editing your parts. Export a WAV for
 listening in another app. The arranger supports up to 48 tracks and
-128 bars. Glass Garden needs version 6. Revision 14 opens scores through
-version 5, including First Frost. Save a separate copy before adding
-new sounds, styles or tempo changes to an older score.
+128 bars. Willow Dance needs score version 7. Revision 15 opens scores
+through version 6, including Glass Garden. Save a separate copy before
+adding new sounds, styles or swing to an older score.
 
 ![Search for step entry in the Arrange help panel](docs/images/help.png)
 

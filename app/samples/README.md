@@ -92,3 +92,21 @@ filter frequencies and decay times are design choices for the effect.
 | Muted strings | The string ensemble keeps its register choices. Each bow enters more gradually, with reduced bridge resonance and high frequencies. | Hold a chord through a swell. |
 | Muted trumpet | A low shelf reduces the lower partials. A resonance near 1.85 kHz brings out the upper partials, especially on accents. | Compare a short accented phrase with the open trumpet. |
 | Damped harp | The concert harp keeps its pluck. Simulated hand damping shortens the ring to at most 360–520 ms depending on touch. | Alternate bass and treble notes for a clear, short accompaniment. |
+
+## Unison duos and choirs
+
+These sounds bring two or three recordings of the same instrument to
+one pitch. The closest recording leads. Neighboring notes supply
+different bow or breath attacks. Supporting parts recede when they need
+a large pitch shift. All parts release together, even on short notes.
+
+| Sound | Recordings | Try it |
+| --- | --- | --- |
+| Violin duo | Two solo violin notes | Hold G4 softly, then accent it to bring the lead bow forward. |
+| Cello choir | Three cello section notes | Start on C3 and play more firmly to fill out the lower strings. |
+| Flute duo | Two flute notes | Repeat A4 softly and firmly to hear the second flute join more closely. |
+| Horn choir | Three French horn notes | Hold a chord around A3, then accent it to bring up the supporting horns. |
+
+The small differences in entrance time and pitch motion are simulated.
+Each part settles into its own gentle pitch variation during a hold.
+The same take repeats exactly on playback and export.

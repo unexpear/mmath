@@ -25,9 +25,11 @@ constexpr Recording recordings[] = {
 #include "samples/index.inc"
 };
 
-const Recording* nearest(Voice voice, int midi) {
+const Recording* nearest(Voice voice, int midi, const Recording* skip=nullptr,
+                         const Recording* secondSkip=nullptr) {
   const Recording* best = nullptr;
   for (const auto& r : recordings) {
+    if (&r==skip || &r==secondSkip) continue;
     if (r.voice == voice && (!best || std::abs(r.midi - midi) < std::abs(best->midi - midi)))
       best = &r;
   }
@@ -194,9 +196,30 @@ std::optional<Mute> muteFor(Voice voice, double hz, double touch, mmathen::Sampl
   }
 }
 
+// Each unison part wanders around its original playback position by less
+// than a third of a millisecond. This keeps pitch centered even across
+// loop changes. Interpolate the motion between control points.
+struct Intonation {
+  double phase, speed, depth;
+  double offset=0, step=0;
+
+  double advance(int frame, double rate) {
+    constexpr int block=64;
+    if (frame%block==0) {
+      const double t=(frame+block)/rate;
+      const double wave=std::sin(phase+t*speed)+.16*std::sin(2*phase+t*(26+speed));
+      const double target=rate*depth*ease(std::min(1.,t/.18))*wave;
+      step=(target-offset)/block;
+    }
+    const double current=offset;
+    offset+=step;
+    return current;
+  }
+};
+
 int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, double touch,
              int start, int length, double gain, bool arranged, int variation,
-             double dampSeconds=0, Voice color=Voice::Sine) {
+             double dampSeconds=0, Voice color=Voice::Sine, Intonation* motion=nullptr) {
   const double rate = out.rate.value();
   const double stride = sampleStride(r,midi,a4,rate);
   length = std::min(length, static_cast<int>(out.frames)-start);
@@ -239,22 +262,28 @@ int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, dou
     for (int j = 0; j < available; ++j) body[j] = resample(r,offset+j*stride,stride);
     loops = {findLoop(body,period,false), findLoop(body,period,true)};
   }
+  const Recording cached{r.voice,midi,0,static_cast<int>(body.size()),body.data()};
   int position = 0, path = variation % 2;
   // Let players on the same pitch swell at slightly different rates.
   const double speed = 1.9 + .08*(static_cast<int>(r.voice)%7) + .07*(midi%7) + .2*accent;
   double filtered = 0, pressure = 1, delta = 0;
   for (int j = 0; j < length; ++j) {
+    const double shift=motion ? motion->advance(j,rate) : 0.;
     double v;
-    if (body.empty()) v = resample(r,offset+j*stride,stride);
+    if (body.empty()) {
+      const double frame=motion ? std::clamp(j+shift,0.,double(available-1)) : j;
+      v = resample(r,offset+frame*stride,stride);
+    }
     else {
+      const auto at=[&](int i) { return motion ? resample(cached,i+shift,1.) : body[i]; };
       const auto& loop = loops[path];
-      v = body[position];
+      v = at(position);
       if (position >= loop.end) {
         const int k = position - loop.end;
         const double t = ease(static_cast<double>(k)/loop.fade);
         // Correlated waveforms need less gain at the midpoint than noise.
         const double power = 1 - 2*t*(1-t)*(1-std::max(0.,loop.correlation));
-        v = (v*(1-t) + body[loop.begin+k]*t) / std::sqrt(power);
+        v = (v*(1-t) + at(loop.begin+k)*t) / std::sqrt(power);
         if (k+1 == loop.fade) { position = loop.begin+k; path ^= 1; }
       }
       ++position;
@@ -284,6 +313,20 @@ constexpr Calibration calibrations[] = {
 };
 static_assert(std::size(calibrations)==std::size(voicePairs));
 
+struct Route {
+  char source;
+  double modelGain;
+};
+
+Route automaticRoute(Voice recording, int key) {
+  for (const auto& c : calibrations) {
+    if (c.recording==recording && key>=c.first &&
+        static_cast<std::size_t>(key-c.first)<c.pitches.size())
+      return {c.pitches[key-c.first],c.modelGain};
+  }
+  return {'r',1.};
+}
+
 // Resolve each key independently, including chord tones. The calibration is
 // for the built-in players. Explicit sounds and edited players bypass it.
 int playAutomatic(mmathen::WavData& out, const VoicePair& pair, int midi, double a4,
@@ -293,11 +336,7 @@ int playAutomatic(mmathen::WavData& out, const VoicePair& pair, int midi, double
   const auto recording = [&] {
     return playNote(out,*record,midi,a4,touch,start,length,gain,true,variation);
   };
-  const auto* calibration=std::find_if(std::begin(calibrations),std::end(calibrations),
-    [&](const auto& c){return c.recording==pair.recording;});
-  if (calibration==std::end(calibrations) || midi<calibration->first ||
-      static_cast<std::size_t>(midi-calibration->first)>=calibration->pitches.size()) return recording();
-  const char route=calibration->pitches[midi-calibration->first];
+  const auto [route,trim]=automaticRoute(pair.recording,midi);
   if (route=='r') return recording();
   // If the recording was ruled out by calibration, let the modeled
   // string ring longer instead of switching back to a mistuned sample.
@@ -318,7 +357,6 @@ int playAutomatic(mmathen::WavData& out, const VoicePair& pair, int midi, double
       leadModel=false;
     }
   }
-  const double trim=calibration->modelGain;
   if (route=='m')
     return playNote(out,model,midi,a4,touch,start,length,gain*trim,true,variation);
 
@@ -474,6 +512,49 @@ bool playEnsemble(std::span<const Seat> seats, int midi, double touch, double se
   return true;
 }
 
+struct Unison {
+  Voice source;
+  int parts;
+  double soft, firm, spacingMs, depthMs;
+};
+
+// Transpose neighboring recordings to the same written pitch. The nearest
+// one leads. Thin the supporting parts where they would need a large
+// transposition, especially across the gap in the upper horn register.
+int playUnison(mmathen::WavData& out, Unison group, int midi, double a4, double touch,
+               int start, int length, double gain, int variation) {
+  const auto* lead=nearest(group.source,midi);
+  const auto* second=nearest(group.source,midi,lead);
+  const auto* third=nearest(group.source,midi,lead,second);
+  if (!lead || !second || !third) return 0;
+  if (variation%2 && std::abs(third->midi-midi)<=5) std::swap(second,third);
+  const Recording* roots[]={lead,second,third};
+  double weight[]={1.,0.,0.};
+  double power=1;
+  for (int i=1;i<group.parts;++i) {
+    const double distance=std::abs(roots[i]->midi-midi);
+    const double blend=ease(std::clamp((distance-3.)/9.,0.,1.));
+    weight[i]=std::lerp(group.soft,group.firm,touch)*(1-.57*blend)*(i==1 ? 1. : .8);
+    power+=weight[i]*weight[i];
+  }
+  const double scale=.91*gain/std::sqrt(power);
+  const double rate=out.rate.value();
+  const double spacing=.001*group.spacingMs*std::min(rate,length/.10)*(1-.35*touch);
+  int rendered=0;
+  for (int i=0;i<group.parts;++i) {
+    const auto& r=*roots[i];
+    if (static_cast<std::uint64_t>(r.start+r.frames)>bank::frames) return 0;
+    const int take=i==0 ? variation : 1+(variation+3*i+midi)%8;
+    const int delay=static_cast<int>(std::lround(spacing*i*(1+.15*takes[take])));
+    Intonation motion{.67*midi+2.37*i+.93*variation, 4.2+1.18*i+.34*takes[take],
+                      .001*group.depthMs*(.7+.3*touch)};
+    const int count=playNote(out,r,midi,a4,touch,start+delay,length-delay,scale*weight[i],
+                             true,take,0,Voice::Sine,&motion);
+    if (count) rendered=std::max(rendered,delay+count);
+  }
+  return rendered;
+}
+
 mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate,
                        const Performance& p, bool arpeggiate, bool strum, int requested, int variation) {
   if (notes.empty() || notes.size() > (arpeggiate ? 8u : 6u) || !std::isfinite(a4) || a4 < 430 || a4 > 450 ||
@@ -566,8 +647,17 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
       return part(pair.lead, midi, level * .82, delay) &&
              part(pair.second, midi + 12 * pair.octave, level * .48, delay + .009);
     };
+    const auto unison = [&](Unison group) {
+      const int count=playUnison(out,group,midi,a4,p.touch,start,length,gain,variation);
+      if (count) rendered=std::max(rendered,start+count);
+      return count>0;
+    };
     bool ready = false;
     switch (p.voice) {
+      case Voice::ViolinDuo: ready=unison({Voice::Violin,2,.79,.65,10,.22}); break;
+      case Voice::CelloChoir: ready=unison({Voice::Cello,3,.57,.76,7,.20}); break;
+      case Voice::FluteDuo: ready=unison({Voice::Flute,2,.55,.79,8,.16}); break;
+      case Voice::HornChoir: ready=unison({Voice::Horn,3,.46,.80,6,.13}); break;
       case Voice::FeltPiano: ready = part(Voice::Piano,midi,1,0); break;
       case Voice::MutedTrumpet: ready = part(Voice::Trumpet,midi,1,0); break;
       case Voice::DampedHarp: ready = part(Voice::Harp,midi,1,0); break;
@@ -610,14 +700,28 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
 }
 }  // namespace
 
-double voiceDurationLimit(Voice voice, int key, float touch) {
+double voiceDurationLimit(Voice voice, int key, float touch, bool automatic) {
   if (key<21 || key>108 || !std::isfinite(touch) || touch<0 || touch>1) return 0.;
-  if (modeled(voice)) return std::min(10.,modelDurationLimit(voice,key));
   const auto recorded = [](Voice source, int pitch) {
     if (envelope(source).swell>0) return 10.;
     const auto* r=nearest(source,pitch);
     return r ? std::min(10.,r->frames/sampleStride(*r,pitch,440.,1.)) : 10.;
   };
+  if (automatic) {
+    const auto* pair=voicePair(voice);
+    if (!pair || voice!=pair->recording) return 0.;
+    const char route=automaticRoute(voice,key).source;
+    const double sampleLength=recorded(voice,key);
+    if (route=='m') return std::min(10.,modelDurationLimit(pair->model,key));
+    if (route=='M') {
+      // playAutomatic switches to a longer recording after 50 ms of
+      // overhang. The secondary layer always ends with the lead.
+      const double primary=std::min(10.,modelDurationLimit(pair->model,key,false));
+      if (sampleLength<=primary+.05) return primary;
+    }
+    return sampleLength;
+  }
+  if (modeled(voice)) return std::min(10.,modelDurationLimit(voice,key));
   if (voice==Voice::DampedHarp)
     return std::min(dampedHarpSeconds(touch),recorded(Voice::Harp,key));
   if (voice==Voice::FeltPiano) return recorded(Voice::Piano,key);
