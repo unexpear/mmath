@@ -49,6 +49,8 @@ It works without a microphone or an existing recording.
 To add a quicker passage, set **Step entry** to **Eighth**. Each click
 moves one cell and gives a fresh empty cell a half-beat note. **Beat**
 moves two cells. **Off** lets you try different pitches in one cell.
+You can set **Touch** and **Style** before choosing a pitch. A longer
+hold you set in advance stays in place.
 At the end of the piece, increase the bar count to keep writing.
 
 ### Read and edit the grid
@@ -67,6 +69,13 @@ At the end of the piece, increase the bar count to keep writing.
   **Staccato** for short notes, **Accent** for emphasis and **Tremolo**
   for repeated attacks. Try tremolo with **Mandolin A-50**. A long hold
   alone lets a plucked note fade naturally.
+- **Portamento** slides into the selected note. Enter two different
+  single notes up to an octave apart. Let the first reach the second,
+  then set **Style** on the second. **Hear** includes the slide even
+  when you start there. A rest, chord or detached stroke breaks the slide.
+- **Grace up** starts a semitone below the note. **Grace down** starts
+  a semitone above it. The brief, softer note takes time from the start
+  of the selected cell. The next beat stays in place.
 - Use **Breath** on the last note of a wind phrase for a gentle release
   and a short pause. **Marcato** gives a strong attack and leaves the
   last fifth of the note empty. Try it on repeated brass notes.
@@ -141,7 +150,13 @@ tracks, even muted ones. Only notes starting inside the range change.
   at 40% and **Last touch** at 90% for a crescendo. Reverse the values
   for a diminuendo. Simultaneous attacks share the same touch. A single
   attack uses the first value. Track levels, notes and styles stay intact.
-- **Set style** replaces the style of each note starting in the passage.
+  For a phrase that builds and relaxes, turn on **Shape the middle**
+  and try 40%, 90%, 50%. The middle lands on the attack closest to
+  halfway between the first and last attacks. Two attack times use only
+  the endpoints. **Ctrl+Z** undoes the entire change.
+- **Set style** changes eligible attacks starting in the passage.
+  Slides and grace notes skip chords and unpitched drums. Slides also
+  skip gaps, repeated pitches and jumps larger than an octave.
   Try **Swell** on the low strings or **Roll up** on the harp. Rolls leave
   single notes alone. Choose **Natural** to clear the articulation.
 
@@ -169,6 +184,16 @@ The range also remembers notes and **Hall** reflections that begin just
 before it. **Hear** still isolates the selected attack.
 
 ### Explore the examples
+
+Open **Ember-River.mmusic** and loop bars 1–2. Solo **Alto flute**.
+Choose the first F4 and press **Hear** for a grace note from below.
+Select A4 on beat 2 to hear the slide. Switch **Style** to **Natural**
+and press **Hear** again, then undo. Turn Solo and the rehearsal range
+off. The melody passes to **English horn** at bar 9, **Bass clarinet**
+at bar 17 and **Contrabassoon** at bar 21. All four return at bar 25.
+Find them under **Sound → Low woodwinds**. These voices adapt existing
+flute, oboe, clarinet and bassoon samples. Enter the pitch you want to
+hear on the piano, even for a transposing instrument.
 
 Open **Willow-Dance.mmusic** and loop bars 1–4. Solo **Violin duo**.
 Follow the quick **Spiccato** strokes into the sustained **Vibrato** in
@@ -292,11 +317,12 @@ mmathen --players ./players.txt --builder-load "cello:Warm"
 
 Keep both the score and the WAV if you want to edit the music later.
 Open a score with **Open score**, **Arrange → Open** or drag it onto the
-window. This build opens versions 1 through 7. Save under a new name
+window. This build opens versions 1 through 8. Save under a new name
 to keep a copy for an older app. The app checks hidden edits too.
 
 | Score contains | Earliest format used when saving |
 |---|---|
+| Low woodwinds, Portamento, Grace up or Grace down | Version 8, newer than revision 16 |
 | Swing above 50%, Section players, Vibrato, Tenuto or Spiccato | Version 7, newer than revision 15 |
 | Tempo changes, Let ring, Marcato, Breath, Felt piano, Muted strings, Muted trumpet or Damped harp | Version 6, newer than revision 14 |
 | Low strings, Horn and winds, Flute and harp, Flute and violins, a note swell, crescendo, diminuendo or rolled chord | Version 5, newer than revision 13 |

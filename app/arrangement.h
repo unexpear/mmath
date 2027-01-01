@@ -12,11 +12,14 @@ inline constexpr int carryTicks = 2*maxLength+1;
 // Stored as numbers in score files. Append new styles after the existing ones.
 enum Articulation { Natural, Legato, Staccato, Accent, Tremolo,
                     Swell, Crescendo, Diminuendo, RollUp, RollDown,
-                    LetRing, Marcato, Breath, Vibrato, Tenuto, Spiccato };
+                    LetRing, Marcato, Breath, Vibrato, Tenuto, Spiccato,
+                    Portamento, GraceUp, GraceDown };
 inline constexpr const char* styles[] = {"Natural", "Legato", "Staccato", "Accent", "Tremolo",
                                          "Swell", "Crescendo", "Diminuendo", "Roll up", "Roll down",
-                                         "Let ring", "Marcato", "Breath", "Vibrato", "Tenuto", "Spiccato"};
+                                         "Let ring", "Marcato", "Breath", "Vibrato", "Tenuto", "Spiccato",
+                                         "Portamento", "Grace up", "Grace down"};
 constexpr bool rolledChord(int style) { return style==RollUp || style==RollDown; }
+constexpr bool graceNote(int style) { return style==GraceUp || style==GraceDown; }
 
 struct Beat {
   int root = 0;        // MIDI, zero for rest
@@ -25,6 +28,10 @@ struct Beat {
   int touch = 75;
   int style = Natural;
   int ticks() const { return length ? 2*length : 1; }
+  void enter(int pitch, bool eighth) {
+    if (!root && eighth && length==1) length=0;
+    root=pitch;
+  }
   bool operator==(const Beat&) const = default;
 };
 
@@ -44,6 +51,8 @@ struct Part {
   Beat& at(int tick) { return (tick%2 ? offbeats : beats)[tick/2]; }
   const Beat& at(int tick) const { return (tick%2 ? offbeats : beats)[tick/2]; }
   int endTick(int start, int limit) const;
+  int approachPitch(int tick, int style) const;
+  bool acceptsStyle(int tick, int style) const;
   bool operator==(const Part&) const = default;
 };
 
@@ -71,7 +80,7 @@ struct Arrangement {
   // Only note starts inside the selection are edited. Reject the entire
   // transposition if even one chord would leave the keyboard.
   bool transposeBars(int from, int count, int semitones, int part = -1);
-  bool rampTouch(int from, int count, int start, int finish, int part = -1);
+  bool rampTouch(int from, int count, int start, int finish, int part = -1, int middle = -1);
   bool setStyle(int from, int count, int style, int part = -1);
 };
 

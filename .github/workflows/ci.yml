@@ -26,19 +26,15 @@ jobs:
             config: Debug
           - os: ubuntu-24.04
             config: Release
-            cc: gcc-13
             cxx: g++-13
           - os: ubuntu-24.04
             config: Debug
-            cc: gcc-13
             cxx: g++-13
           - os: ubuntu-24.04
             config: Release
-            cc: clang-18
             cxx: clang++-18
           - os: ubuntu-24.04
             config: Debug
-            cc: clang-18
             cxx: clang++-18
     runs-on: ${{ matrix.os }}
     steps:
@@ -65,7 +61,7 @@ jobs:
         run: >
           cmake -S . -B build
           -DCMAKE_BUILD_TYPE=${{ matrix.config }}
-          ${{ matrix.cc && format('-DCMAKE_C_COMPILER={0} -DCMAKE_CXX_COMPILER={1}', matrix.cc, matrix.cxx) || '' }}
+          ${{ matrix.cxx && format('-DCMAKE_CXX_COMPILER={0}', matrix.cxx) || '' }}
         shell: bash
       - name: Build
         run: cmake --build build --config ${{ matrix.config }}
@@ -116,7 +112,7 @@ jobs:
           cmake -S . -B build-san
           -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_CXX_FLAGS_DEBUG="-O1 -g"
-          -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13
+          -DCMAKE_CXX_COMPILER=g++-13
           -DMMATHEN_SANITIZE=ON
         shell: bash
       - name: Build
@@ -164,7 +160,7 @@ jobs:
         run: >
           cmake -S . -B build-tsan
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+          -DCMAKE_CXX_COMPILER=clang++-18
           -DMMATHEN_SANITIZE_THREAD=ON -DMMATHEN_BUILD_EXAMPLES=OFF
         shell: bash
       - name: Build

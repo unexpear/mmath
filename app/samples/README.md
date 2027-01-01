@@ -110,3 +110,21 @@ a large pitch shift. All parts release together, even on short notes.
 The small differences in entrance time and pitch motion are simulated.
 Each part settles into its own gentle pitch variation during a hold.
 The same take repeats exactly on playback and export.
+
+## Low woodwinds
+
+These four sounds simulate larger instruments using the existing
+recordings. Play at concert pitch. A C4 in the score sounds as C4 on
+all four instruments.
+
+| Sound | Recorded source | Try it |
+| --- | --- | --- |
+| Alto flute | Flute, selected a fourth higher | Hold G3, then step up to C4. Raise Touch to bring out more breath and upper partials. |
+| English horn | Oboe, selected a fifth higher | Play a slow melody around A3. Listen for the rounded reed tone as each note opens. |
+| Bass clarinet | Clarinet, selected an octave higher | Repeat A2 softly, then firmly. Listen for the stronger reed edge above the low notes. |
+| Contrabassoon | Bassoon, selected an octave higher | Hold A1 under a cello line, then try separated notes to hear the longer release. |
+
+The renderer finds the closest recording to the higher source note
+and shifts it to the requested pitch. Each sound has its own attack,
+release, pitch movement and resonant filters. The recordings cover
+only part of the keyboard, so extreme transpositions sound less natural.

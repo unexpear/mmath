@@ -188,7 +188,8 @@ paragraphs=[
 'Choose Help or press F1 in any view. Try searching for "no sound" or "shortcuts". Browse results with the up and down arrows. Some topics have a "Go to" button that opens the relevant controls. Press Esc to return to your work. For command-line options, run mmathen --help in a terminal.',
 'Open Quick-start.pdf for a two-page introduction. The full guide is desktop-guide.md in the same folder. In the portable archive, look beside the app. On Ubuntu and Arch, open /usr/share/doc/mmathen/desktop-guide.md. Inside the Flatpak, the guide is at /app/share/doc/mmathen/desktop-guide.md.',
 'In Music & tuner, choose an Instrument to open its controls. Choose Piano or Orchestra for a keyboard. The other choices are General music, Guitar, Bass, Ukulele, Violin, Viola, Cello, Mandolin, Mandola and Double bass.',
-'Use Sound to try 76 choices, including 22 physical models. Under Section players, try Violin duo, Cello choir, Flute duo and Horn choir. Look under Mutes and felt for Felt piano, Muted strings, Muted trumpet and Damped harp. Under Small ensembles you can try ten combinations of recordings.',
+'Use Sound to try 80 choices, including 22 physical models. Under Section players, try Violin duo, Cello choir, Flute duo and Horn choir. Look under Mutes and felt for Felt piano, Muted strings, Muted trumpet and Damped harp. Under Small ensembles you can try ten combinations of recordings.',
+'Under Low woodwinds, try Alto flute, English horn, Bass clarinet and Contrabassoon. They adapt existing flute, oboe, clarinet and bassoon recordings. Play the pitch you want to hear, even for a transposing instrument.',
 'Full orchestra combines strings, woodwinds, brass and percussion. Open Section mix to adjust their levels. Choose Solo to hear one section or Reset mix to restore all four. Use "Hear mix" to preview the balance and "Stop" to end the preview.',
 'Playing style adjusts touch and the time between notes in arpeggios and open string previews. Choose Pure tone for a steady tuning reference. See the instrument notice for recording credits.',
 'Press Ctrl + to enlarge the text, Ctrl - to shrink it, or Ctrl 0 to restore the default size.',
@@ -203,7 +204,8 @@ paragraphs=[
 'In Arrange, choose an instrument under Sound. Auto selects the lead by pitch and blends compatible sources. For a custom sound, choose Edit player, adjust a setting and press Use on track. First-Frost.mmusic demonstrates four small ensembles, swells and rolled chords.',
 'Open Glass-Garden.mmusic to hear overlapping piano notes and a gradual slowdown. Under Passage, choose Shape tempo and set First BPM and Last BPM for all tracks. Use base tempo clears the selected tempo changes. Try Let ring on a piano arpeggio, Breath at the end of a wind phrase or Marcato on brass. These styles, Mutes and felt sounds and tempo changes require version 6 or later.',
 'Open Willow-Dance.mmusic to hear the section players in a 14-track arrangement. Set Swing to 50% for even eighth notes or 67% for a triplet feel. Raising Swing up to 75% delays each & without moving the beats.',
-'Try Vibrato on a long violin note, Tenuto to give a held note more weight or Spiccato for short, bouncing bow strokes. These styles, Section players and Swing above 50% require version 7. Older scores keep an earlier format when possible.',
+'Try Vibrato on a long violin note, Tenuto to give a held note more weight or Spiccato for short, bouncing bow strokes. These styles, Section players and Swing above 50% require version 7 or later.',
+'Open Ember-River.mmusic to hear the low woodwinds in a 16-track arrangement. To slide between two connected single notes within an octave, choose Portamento on the second note. Grace up starts a semitone below the note and Grace down starts a semitone above. These styles and Low woodwinds require score version 8. Older scores keep an earlier format when possible.',
 'Try Copper-and-Cedar.mmusic to hear recorded and modeled parts together. Open Northwind.mmusic or River-Suite.mmusic to edit the example scores. Six-Lanterns.mmusic introduces the small ensembles. Harbor-Lights.mmusic combines them with Auto and custom players over 80 bars. The portable archive includes an arrangements folder beside the app. Ubuntu and Arch install the scores in /usr/share/doc/mmathen/arrangements. In the Flatpak, use /app/share/doc/mmathen/arrangements. Save a copy in your Music folder to keep your changes.']
 guide='\n\n'.join(textwrap.fill(text,width=73,break_on_hyphens=False) for text in paragraphs)
 commands='\n'.join('  mmathen --'+name for name in 'mandolin mandola double-bass orchestra arrange symphony help'.split())
@@ -751,7 +753,7 @@ import hashlib,math,os,subprocess,tempfile,wave
 exe=Path('packages/mmathen').resolve()
 expected={'Northwind.mmusic':(104,24,20),'River-Suite.mmusic':(84,64,24),
           'First-Frost.mmusic':(96,20,8),'Glass-Garden.mmusic':(100,24,12),
-          'Willow-Dance.mmusic':(108,32,14),
+          'Willow-Dance.mmusic':(108,32,14),'Ember-River.mmusic':(96,32,16),
           'Harbor-Lights.mmusic':(120,80,32),'Six-Lanterns.mmusic':(132,20,6),
           'Copper-and-Cedar.mmusic':(112,8,6),'First-Light.mmusic':(104,4,4),'Orchard-Reel.mmusic':(149,4,4)}
 scores=sorted(Path('packages/MMathEn/arrangements').glob('*.mmusic'))
@@ -769,13 +771,14 @@ for src in scores:
   bpm,bars=map(int,meta[1:3])
   tracks=4 if meta[0]=='MMathEn-1' else int(meta[4])
   assert (bpm,bars,tracks)==expected[src.name],src
-  if src.name=='Willow-Dance.mmusic':
-   assert meta[0]=='MMathEn-7' and len(meta)==8 and 50<=int(meta[7])<=75,meta
+  if src.name in ('Willow-Dance.mmusic','Ember-River.mmusic'):
+   version='MMathEn-7' if src.name=='Willow-Dance.mmusic' else 'MMathEn-8'
+   assert meta[0]==version and len(meta)==8 and 50<=int(meta[7])<=75,meta
   info=dict(line.split('=',1) for line in (d/'test.png.txt').read_text().splitlines() if '=' in line)
   assert [int(info[k]) for k in ('arrangeView','bpm','bars','tracks')]==[1,bpm,bars,tracks],info
   with wave.open(str(d/'render.wav'),'rb') as music:
    tempo={}
-   if meta[0] in ('MMathEn-6','MMathEn-7'):
+   if meta[0] in ('MMathEn-6','MMathEn-7','MMathEn-8'):
     tempo=dict(map(int,line.split()) for line in lines[2:2+int(lines[1])])
    # Swing moves the offbeats within each beat and preserves the total duration.
    n=int(math.fsum(48000*30/tempo.get(t,bpm) for t in range(bars*8))+.5)
@@ -951,10 +954,12 @@ fi
 while read -r ins panel midi steps; do
   sec=10
   if (( steps < 0 )); then sec=13; fi
-  if (( steps > 0 )); then sec=$((13 + steps/5)); fi
+  # Two UI frames per step can take over half a second under load.
+  # Keep enough time after the click for the full note and trailing silence.
+  if (( steps > 0 )); then sec=$((13 + (2*steps+2)/3)); fi
   if [[ $ins = soft || $ins = slow ]]; then sec=12; fi
   export SDL_AUDIO_DISK_INPUT_FILE=zero.raw SDL_AUDIO_DISK_OUTPUT_FILE="$ins.raw"
-  SDL_EVENT_LOGGING=2 timeout 35s ./mmathen --mic "--$panel" --seconds "$sec" --capture "$ins.png" >"$ins.stdout" 2>&1 &
+  SDL_EVENT_LOGGING=2 timeout "$((sec+20))s" ./mmathen --mic "--$panel" --seconds "$sec" --capture "$ins.png" >"$ins.stdout" 2>&1 &
   app=$!
   focus_ui "$ins.stdout"
   case "$ins" in
@@ -977,7 +982,15 @@ while read -r ins panel midi steps; do
       wait_for_ui 2
       if [[ $ins = soft ]]; then click 908 678; else click 1161 678; fi
       ;;
-    balance) click 666 186; click 758 389; click 821 536; sleep .6; click 896 536 ;;
+    balance)
+      click 666 186
+      wait_for_ui 3
+      click 758 389
+      wait_for_ui 2
+      click 821 536
+      sleep .6
+      click 896 536
+      ;;
     guitar) click 1104 241; click 892 487 ;;
     ukulele|mandolin|mandola) click 1104 241; click 892 420 ;;
     violin|viola|cello|bass|double-bass) click 1009 241; click 892 420 ;;
@@ -993,13 +1006,17 @@ while read -r ins panel midi steps; do
         # navigation alone, End can leave focus on a different visible row.
         xdotool key End
         wait_for_ui 5
-        # The Section players heading adds 28 px above the last four rows.
-        click 342 "$((662 + 23*(steps+1) - (steps < -4 ? 28 : 0)))"
+        # Count from the last row. Low woodwinds, Section players and
+        # Mutes and felt each have four rows and a 28 px heading.
+        row=$((-steps-1))
+        click 342 "$((662 - 23*row - 28*(row/4)))"
       else
-        arrows=()
-        for ((i=0; i<steps; ++i)); do arrows+=(Down); done
-        xdotool key --delay 105 "${arrows[@]}"
-        sleep .15
+        # ImGui may process a repeated key press and release in separate
+        # frames. Avoid queuing a long run of arrows ahead of Play on click.
+        for ((i=0; i<steps; ++i)); do
+          xdotool key Down
+          wait_for_ui 2
+        done
         xdotool key Return
       fi
       wait_for_ui 3
@@ -1072,7 +1089,11 @@ last_sounds = [
     ('Violin duo','violin-duo','piano',60),
     ('Cello choir','cello-choir','piano',60),
     ('Flute duo','flute-duo','piano',60),
-    ('Horn choir','horn-choir','piano',60)]
+    ('Horn choir','horn-choir','piano',60),
+    ('Alto flute','alto-flute','piano',60),
+    ('English horn','english-horn','piano',60),
+    ('Bass clarinet','bass-clarinet','piano',48),
+    ('Contrabassoon','contrabassoon','piano',48)]
 extras = [
     ('Steel guitar','strum','guitar',45),
     ('Grand piano','soft','piano',60),

@@ -21,7 +21,8 @@ enum class Voice {
   ChamberStrings, PizzStrings, DoubleReeds, LowBrass, MandolinTrio, Mallets,
   LowStrings, HornWinds, FluteHarp, FluteViolins,
   FeltPiano, MutedStrings, MutedTrumpet, DampedHarp,
-  ViolinDuo, CelloChoir, FluteDuo, HornChoir
+  ViolinDuo, CelloChoir, FluteDuo, HornChoir,
+  AltoFlute, EnglishHorn, BassClarinet, Contrabassoon
 };
 struct VoiceInfo { Voice voice; const char* name; };
 inline constexpr VoiceInfo voices[] = {
@@ -60,7 +61,9 @@ inline constexpr VoiceInfo voices[] = {
   {Voice::FeltPiano, "Felt piano"}, {Voice::MutedStrings, "Muted strings"},
   {Voice::MutedTrumpet, "Muted trumpet"}, {Voice::DampedHarp, "Damped harp"},
   {Voice::ViolinDuo, "Violin duo"}, {Voice::CelloChoir, "Cello choir"},
-  {Voice::FluteDuo, "Flute duo"}, {Voice::HornChoir, "Horn choir"}
+  {Voice::FluteDuo, "Flute duo"}, {Voice::HornChoir, "Horn choir"},
+  {Voice::AltoFlute, "Alto flute"}, {Voice::EnglishHorn, "English horn"},
+  {Voice::BassClarinet, "Bass clarinet"}, {Voice::Contrabassoon, "Contrabassoon"}
 };
 
 inline constexpr Voice defaultVoice(int instrument) {
@@ -124,7 +127,8 @@ constexpr const VoicePair* voicePair(Voice voice) {
 constexpr double dampedHarpSeconds(double touch) { return .36+.16*touch; }
 // Maximum arranged length in seconds at A4=440 for explicit and Auto sources.
 // Querying the score must not synthesize a player or render any audio.
-double voiceDurationLimit(Voice voice, int key, float touch, bool automatic=false);
+double voiceDurationLimit(Voice voice, int key, float touch, bool automatic=false,
+                          int variation=0, double requested=10.);
 
 struct Performance {
   Voice voice = Voice::Piano;
@@ -140,6 +144,7 @@ mmathen::WavData instrumentTones(const std::vector<int>& notes, double a4, int s
                                 const Performance& performance, bool arpeggiate = false, bool strum = false);
 // Render one arranged note or chord, up to ten seconds. A natural decay can
 // end earlier. Variation zero is neutral, 1 through 8 are repeatable takes.
+// Reserve up to 100 ms beyond the written hold for legato or a descending slide.
 mmathen::WavData performanceNote(const std::vector<int>& notes, double a4, int rate,
-                                const Performance& performance, int frames, int variation);
+                                const Performance& performance, int frames, int variation, int tailFrames=0);
 }  // namespace app::music

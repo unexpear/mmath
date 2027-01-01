@@ -53,7 +53,7 @@ def cases(quick):
 def write_tone(path, hz):
     rate = 48000
     step = math.tau * hz / rate
-    samples = array("h", (round(11200 * math.sin(step * i)) for i in range(3 * rate)))
+    samples = array("h", (round(11200 * math.sin(step * i)) for i in range(5 * rate)))
     if sys.byteorder == "big":
         samples.byteswap()
     with wave.open(str(path), "wb") as wav:
@@ -68,12 +68,18 @@ def capture(exe, env, instrument, string, midi, cents):
         work = Path(tmp)
         if not silence:
             write_tone(work / "note.wav", target * 2 ** (cents / 1200))
-        args = [exe, "--capture", "view.png", "--seconds", "0.5" if silence else "1.05",
+        # Capture uses wall time. Leave time for microphone startup or the
+        # rolling tuner to acquire a low string on a busy runner.
+        seconds = "1.6" if silence or midi < 48 else "1.05"
+        args = [exe, "--capture", "view.png", "--seconds", seconds,
                 "--mute", "--" + instrument, "--mic" if silence else "note.wav"]
         proc = subprocess.run(args, cwd=work, env=env, timeout=90, capture_output=True,
                               text=True, errors="replace")
         log = proc.stdout + proc.stderr
         if proc.returncode or "Sanitizer" in log or "runtime error:" in log:
+            report = work / "view.png.txt"
+            if report.is_file():
+                log += "\n" + report.read_text(errors="replace")
             raise RuntimeError(f"exit {proc.returncode}\n{log}")
         with (work / "view.png").open("rb") as image:
             if image.read(8) != b"\x89PNG\r\n\x1a\n":
@@ -91,7 +97,9 @@ def capture(exe, env, instrument, string, midi, cents):
     }
     for key, value in expected.items():
         if stats.get(key) != value:
-            raise RuntimeError(f"expected {key}={value!r}, got {stats.get(key)!r}")
+            raise RuntimeError(f"expected {key}={value!r}, got {stats.get(key)!r}, "
+                               f"position={stats.get('position')}, analysisFrames={stats.get('analysisFrames')}, "
+                               f"tuneHz={stats.get('tuneHz')}, rmsDb={stats.get('rmsDb')}")
     if silence and int(stats["inputFrames"]) <= 0:
         raise RuntimeError("no input frames from the dummy microphone")
     if not math.isclose(float(stats["targetHz"]), target, abs_tol=0.01):

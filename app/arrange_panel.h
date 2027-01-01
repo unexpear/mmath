@@ -24,6 +24,8 @@ struct ArrangePanel {
   enum PassageEdit { Copy, Transpose, Dynamics, ChangeStyle, Tempo };
   int firstBpm = 112, lastBpm = 112;
   bool clearTempo = false;
+  bool useMiddleTouch = false;
+  int middleTouch = 90;
   int passageEdit = Copy, semitones = 2, firstTouch = 45, lastTouch = 90, passageStyle = Swell;
   bool pitchRejected = false;
   bool singleTrack = false, useRange = false, follow = true, reveal = true;
@@ -247,7 +249,10 @@ struct ArrangePanel {
         if ((part>=0 && i!=part) || (passageEdit==Transpose && unpitched(score.parts[i].voice))) continue;
         for (int t=8*from; t<8*throughBar; ++t) {
           const auto& cell=score.parts[i].at(t);
-          if (cell.root && (!chordsOnly || cell.chord>=0)) { notes=true; break; }
+          if (cell.root && (passageEdit!=ChangeStyle || score.parts[i].acceptsStyle(t,passageStyle))) {
+            notes=true;
+            break;
+          }
         }
       }
       enabled=notes;
@@ -258,8 +263,11 @@ struct ArrangePanel {
         if (pitchRejected) ImGui::TextWrapped("A note would fall outside A0 to C8. Choose a smaller shift.");
       } else if (passageEdit==Dynamics) {
         slider("##first-touch",firstTouch,0,100,"First touch %d%%");
+        ImGui::Checkbox("Shape the middle",&useMiddleTouch);
+        if (useMiddleTouch) slider("##middle-touch",middleTouch,0,100,"Middle touch %d%%");
         slider("##last-touch",lastTouch,0,100,"Last touch %d%%");
-        ui::caption("Replaces touch from the first attack to the last. A single attack uses First touch.");
+        ui::caption(useMiddleTouch ? "The middle lands on the nearest interior attack. Use three or more attack times." :
+                    "Replaces touch from the first attack to the last. A single attack uses First touch.");
       } else if (passageStyle==LetRing) {
         ui::caption("Notes can overlap until their written hold or natural release ends.");
       } else if (passageStyle==Breath) {
@@ -272,6 +280,10 @@ struct ArrangePanel {
         ui::caption("Give each note weight through its full length.");
       } else if (passageStyle==Spiccato) {
         ui::caption("Short strokes with a quick lift, like a bouncing bow.");
+      } else if (passageStyle==Portamento) {
+        ui::caption("Glide between connected single notes up to an octave apart. Skips chords and gaps.");
+      } else if (graceNote(passageStyle)) {
+        ui::caption("A short, lighter note approaches each single pitch by a semitone. Skips chords and drums.");
       } else if (chordsOnly) {
         ui::caption("Rolls each chord from one end to the other. Leaves single notes unchanged.");
       } else if (passageStyle>=Swell && passageStyle<=Diminuendo) {
@@ -288,7 +300,7 @@ struct ArrangePanel {
       else if (passageEdit==Transpose) pitchRejected=!score.transposeBars(from,count,semitones,part);
       else if (passageEdit==ChangeStyle) score.setStyle(from,count,passageStyle,part);
       else if (passageEdit==Tempo) score.shapeTempo(from,count,clearTempo ? 0 : firstBpm,clearTempo ? 0 : lastBpm);
-      else score.rampTouch(from,count,firstTouch,lastTouch,part);
+      else score.rampTouch(from,count,firstTouch,lastTouch,part,useMiddleTouch ? middleTouch : -1);
       if (!pitchRejected) {
         tick=8*(passageEdit==Copy ? destination-1 : from);
         follow=false;
@@ -454,6 +466,7 @@ struct ArrangePanel {
         if (pair && modeled(item.voice)) continue;
         if (item.voice==Voice::FeltPiano) ImGui::SeparatorText("Mutes and felt");
         if (item.voice==Voice::ViolinDuo) ImGui::SeparatorText("Section players");
+        if (item.voice==Voice::AltoFlute) ImGui::SeparatorText("Low woodwinds");
         if (item.voice==Voice::ChamberStrings) ImGui::SeparatorText("Small ensembles");
         const bool here = item.voice == (current ? current->recording : part.voice);
         if (ui::wrappedSelectable(instrumentName(item.voice), here) && !here) {
@@ -521,7 +534,7 @@ struct ArrangePanel {
     const auto button=[&](const char* name,int delta) {
       const int next = (cell.root ? cell.root : 60) + delta;
       ImGui::BeginDisabled(beatNotes({next,cell.chord}).empty());
-      if (ImGui::Button(name)) cell.root=next;
+      if (ImGui::Button(name)) cell.enter(next,stepEntry==EighthStep);
       ImGui::EndDisabled();
     };
     ui::sameLineIfFits(ui::buttonWidth("- octave"));
@@ -534,14 +547,14 @@ struct ArrangePanel {
     button("+1",1);
     ui::sameLineIfFits(ui::buttonWidth("C#4"));
     if (cell.root) ImGui::TextUnformatted(tuner::note(cell.root).c_str());
-    else if (ImGui::Button("C4")) cell.root=60;
+    else if (ImGui::Button("C4")) cell.enter(60,stepEntry==EighthStep);
     const char* chord=cell.chord==-1 ? "Single note" : qualities[cell.chord].name;
     if (ImGui::BeginCombo(ui::field("Voicing",180*ui::unit(),false).c_str(),chord)) {
       for (int q=-1;q<int(std::size(qualities));++q) {
         const int root=cell.root ? cell.root : 60;
         ImGui::BeginDisabled(beatNotes({root,q}).empty());
         if (ImGui::Selectable(q<0 ? "Single note" : qualities[q].name,cell.chord==q)) {
-          cell.chord=q; cell.root=root;
+          cell.chord=q; cell.enter(root,stepEntry==EighthStep);
         }
         ImGui::EndDisabled();
       }
@@ -557,6 +570,8 @@ struct ArrangePanel {
       else if (cell.style==Vibrato) ImGui::SetTooltip("Ease into pitch vibrato. Raise Touch for a wider, quicker pulse.");
       else if (cell.style==Tenuto) ImGui::SetTooltip("Give the note weight through its full length.");
       else if (cell.style==Spiccato) ImGui::SetTooltip("Play a short bouncing bow stroke.");
+      else if (cell.style==Portamento) ImGui::SetTooltip("Slide from the previous connected single note, up to one octave.");
+      else if (graceNote(cell.style)) ImGui::SetTooltip("Approach a single note from a semitone below (up) or above (down).");
       else ImGui::SetTooltip("Try Swell on a held note, or Roll up and Roll down on a chord.");
     }
     ImGui::SliderInt(ui::field("Beats",180*ui::unit(),false).c_str(),&cell.length,0,maxLength,
@@ -564,7 +579,11 @@ struct ArrangePanel {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Let ring allows overlapping notes. Other styles stop at the next attack.");
     ui::sameLineIfFits(150*ui::unit()+ui::buttonWidth("Touch"));
     ImGui::SliderInt(ui::field("Touch",150*ui::unit(),false).c_str(),&cell.touch,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-    if (lastStep()) ui::caption(score.bars==maxBars ? "Last step of the score." : "Last step. Add bars to continue.");
+    if (cell.root && cell.style==Portamento && !score.parts[track].acceptsStyle(tick,cell.style))
+      ui::caption("Portamento needs a connected single note within an octave. This attack plays normally.");
+    else if (cell.root && graceNote(cell.style) && !score.parts[track].acceptsStyle(tick,cell.style))
+      ui::caption("Choose a single pitched note with room for its grace note.");
+    else if (lastStep()) ui::caption(score.bars==maxBars ? "Last step of the score." : "Last step. Add bars to continue.");
     else if (stepEntry==EighthStep) ui::caption("Each piano click adds an eighth note in an empty cell.");
     else ui::caption("Choose a piano key. & marks the eighth note between beats.");
   }
@@ -696,8 +715,7 @@ struct ArrangePanel {
     keepKeyboardVisible=entered && ImGui::GetScrollMaxY()>0 && ImGui::GetScrollY()>=ImGui::GetScrollMaxY()-1;
     if (entered) {
       auto next=cell;
-      if (stepEntry==EighthStep && cell==Beat{}) next.length=0;
-      next.root=keys.root;
+      next.enter(keys.root,stepEntry==EighthStep);
       if (beatNotes(next).empty()) message="This chord goes above C8. Choose a lower root.";
       else {
         cell=next;

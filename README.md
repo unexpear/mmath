@@ -16,6 +16,11 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
 - **Write music** with **Arrange → Blank**. Set **Step entry** to
   **Beat** and click a melody on the piano. Press **Space** to listen.
   Use **Passage** to copy bars, transpose a phrase or add a crescendo.
+- **Hear the low woodwinds** in [Ember River](examples/arrangements/Ember-River.mmusic).
+  Solo **Alto flute** and play bar 1. The first note rises from a quick
+  grace note. The second slides up to A4. Try **Natural** on the second
+  note and press **Hear** to compare. Turn Solo off for the English horn
+  in bar 9, bass clarinet in bar 17 and contrabassoon in bar 21.
 - **Hear a small section** in [Willow Dance](examples/arrangements/Willow-Dance.mmusic).
   The violin duo passes the tune to two flutes in bar 9. Listen for the
   cellos and horns in bar 17. Set **Swing** from 62% to 50% and replay
@@ -49,9 +54,9 @@ such as `step entry` or `loop bars`, then choose a **Go to** button.
 
 Save a `.mmusic` score to keep editing your parts. Export a WAV for
 listening in another app. The arranger supports up to 48 tracks and
-128 bars. Willow Dance needs score version 7. Revision 15 opens scores
-through version 6, including Glass Garden. Save a separate copy before
-adding new sounds, styles or swing to an older score.
+128 bars. Ember River needs score version 8. Revision 16 opens scores
+through version 7, including Willow Dance. Save a separate copy before
+adding new sounds or styles to an older score.
 
 ![Search for step entry in the Arrange help panel](docs/images/help.png)
 

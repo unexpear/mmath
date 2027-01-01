@@ -263,7 +263,8 @@ starter score. **Blank** starts a four-bar score with one piano track
 at 112 BPM. **Ctrl+Z** restores the previous score.
 
 Set **Step entry** to **Beat** or **Eighth** to advance after clicking
-a piano key. With Eighth, an untouched empty cell gets a half-beat note.
+a piano key. With Eighth, a fresh cell gets a half-beat note even if
+you set the touch or playing style first. Existing holds survive edits.
 **Off** keeps the selection in place. The cursor stays on the last valid
 step at the end of a score. Left and Right move by one cell, or by a bar
 with Shift. Up and Down select tracks. Delete or Backspace clears one
@@ -280,6 +281,10 @@ score with a gradual slowdown in the closing bars.
 the **Section players** across 32 bars. The duos combine two recordings
 and the choirs combine three. Each recording enters at a slightly
 different time and varies in pitch around the same written note.
+[Ember River](../examples/arrangements/Ember-River.mmusic) passes a melody
+from alto flute to English horn, bass clarinet and contrabassoon. These
+four **Low woodwinds** adapt flute, oboe, clarinet and bassoon recordings
+with different resonances and envelopes. Pitches are at concert pitch.
 [River Suite](../examples/arrangements/River-Suite.mmusic)
 is a three-minute piece with 24 tracks and 64 bars. Open the score or
 drop it on the app. For shorter examples, try
@@ -314,8 +319,11 @@ drop it on the app. For shorter examples, try
 5. For a key change, select **Transpose** under **Passage**. The whole
    edit is rejected if any chord tone would fall outside A0–C8. Unpitched
    percussion keeps its key mapping. **Shape dynamics** interpolates touch
-   between the first and last attacks on a common timeline. Both operations
-   leave notes that started before the selection unchanged.
+   between the first and last attacks on a common timeline. Enable
+   **Shape the middle** for a peak or dip. With three or more distinct
+   attack times, the interior attack closest to the midpoint receives
+   **Middle touch**. Ties go to the earlier attack. All parts follow
+   the same two ramps. Notes started before the selection stay unchanged.
 6. **Passage → Shape tempo** sets the first and last BPM for all tracks.
    The intermediate eighths follow a linear ramp rounded to whole BPM.
    Check **Use base tempo** and apply to clear the selected tempo marks.
@@ -354,6 +362,16 @@ original sound. **Tenuto** emphasizes the sustained part of the note.
 **Spiccato** lifts the bow after half the written span or 140 ms,
 whichever comes first.
 
+Use **Portamento** on the second of two connected single notes. The
+attack starts at the preceding pitch and slides to the new pitch.
+The interval must be between one semitone and an octave. A gap,
+Staccato, Breath, Marcato or Spiccato prevents the connection.
+**Grace up** and **Grace down** insert a lighter semitone approach
+from below or above within the note's first quarter. All three styles
+keep the beat grid intact. Chords, unpitched percussion and unavailable
+approach pitches play normally. **Passage → Set style** leaves those
+cells unchanged when applying these styles.
+
 At **Swing** 50% the eighths follow the tempo marks exactly. Higher
 values delay each **&** by borrowing time from the second eighth. Try
 67% for a long-short triplet rhythm. Even at the maximum of 75%, each
@@ -376,7 +394,12 @@ when you change the tempo while listening. Press **Stop** or Space to end playba
 underlying recording resumes after the mix. Press **Play mix** again to
 hear edits made during playback.
 
-**Save** uses version 7 for Swing above 50%, Section players, Vibrato,
+**Save** uses version 8 for Low woodwinds and the styles Portamento,
+Grace up and Grace down (IDs 16, 17 and 18). The fields follow version 7.
+Revision 16 opens scores through version 7. Passage dynamics write
+ordinary touch values and need no format change.
+
+Version 7 covers Swing above 50%, Section players, Vibrato,
 Tenuto or Spiccato. The header appends an integer swing percentage
 (50–75) after Hall. The rest of the layout follows version 6. Revision
 15 opens scores through version 6. Older scores default to 50% swing.
@@ -396,7 +419,8 @@ beyond 64, including hidden edits. Version 4 supports 48 tracks and 1,024
 eighth notes per track. The size limit is 2 MiB. Versions 1–3 still open
 with their original bounds. Smaller scores using earlier voices keep
 version 3 for automatic parts, models and saved player settings, and
-version 2 otherwise. Each track in versions 3 through 7 includes a field count after its event count, followed by
+version 2 otherwise. Each track in versions 3 through 8 includes a
+field count after its event count, followed by
 quoted player keys and numeric values. An automatic part prefixes the
 recording name with `Auto `. Existing names keep their original meaning.
 Player settings stay with the track while comparing sources and take

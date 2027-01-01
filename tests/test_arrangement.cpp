@@ -265,6 +265,20 @@ TEST_CASE("Dynamics share the time of each attack and preserve rests, styles and
   CHECK(s==expected);
 }
 
+TEST_CASE("Eighth step entry keeps prepared touch, chord, style and explicit holds", "[arrange][step]") {
+  Beat prepared{0,0,1,48,Accent};
+  prepared.enter(62,true);
+  CHECK((prepared==Beat{62,0,0,48,Accent}));
+  Beat held{0,-1,3,65,Legato};
+  held.enter(55,true);
+  CHECK((held==Beat{55,-1,3,65,Legato}));
+  Beat existing;
+  existing.enter(60,false);
+  CHECK(existing.length==1);
+  existing.enter(64,true);
+  CHECK((existing==Beat{64,-1,1}));
+}
+
 TEST_CASE("Extended arrangements preserve hidden notes and reopen dense orchestras", "[arrange][extended]") {
   const std::string path="test-extended-arrangement.mmusic";
   REQUIRE_FALSE(fs::exists(path));
@@ -291,6 +305,8 @@ TEST_CASE("Extended arrangements preserve hidden notes and reopen dense orchestr
   CHECK(fs::file_size(path)>512*1024);
   for (auto data:{"MMathEn-4 120 1 -1 1 0 0\n\"Grand piano\" 80 0 0 1 0\n1024 60 -1 1 77 0",
                   "MMathEn-4 120 129 -1 1 0 0\n\"Grand piano\" 80 0 0 0 0",
+                  "MMathEn-2 120 1 -1 1 0 0\n\"Chamber strings\" 80 0 0 0",
+                  "MMathEn-3 120 1 -1 1 0 0\n\"Mallet ensemble\" 80 0 0 0 0",
                   "MMathEn-3 120 65 -1 1 0 0\n\"Grand piano\" 80 0 0 0 0",
                   "MMathEn-3 120 1 -1 1 0 0\n\"Grand piano\" 80 0 0 1 0\n512 60 -1 1 77 0"}) {
     std::ofstream(path)<<data<<"\n";
@@ -808,6 +824,29 @@ TEST_CASE("Hear preserves the same snare attack anywhere on the beat grid", "[ar
   CHECK(later.samples==first.samples);
 }
 
+TEST_CASE("Hear includes legato and delayed releases without playing the next note", "[arrange][expression]") {
+  Arrangement s;
+  s.bpm=120;
+  s.bars=1;
+  auto& p=s.parts.front();
+  p.voice=Voice::Sine;
+  p.at(0)={73,-1,1,75,Legato};
+  p.at(2)={62,-1,1};
+  const auto hear=[&](int tick){return renderArrangement(s,440,16000,running,{},nullptr,{0,tick});};
+  const auto connected=hear(0);
+  REQUIRE(connected.frames==9600); // One beat plus 100 ms of overlap.
+  CHECK(std::any_of(connected.samples.begin()+16000,connected.samples.end(),
+                    [](double v){return std::abs(v)>.001;}));
+  p.at(2).root=67;
+  CHECK(hear(0).samples==connected.samples);
+  p.at(0).style=Natural;
+  s.humanize=100;
+  CHECK(hear(0).frames==8240); // MIDI 73 at tick zero gets the full 15 ms delay.
+  p.at(6)={60,-1,1};
+  CHECK(hear(6).frames==8000); // The final release still stops at the score boundary.
+  CHECK(renderArrangement(s,440,16000,running).frames==32000);
+}
+
 TEST_CASE("Let ring overlaps the next attack but Hear isolates a single note", "[arrange][expression]") {
   Arrangement s;
   s.bpm=120;
@@ -1068,6 +1107,198 @@ TEST_CASE("Automatic parts save their source and keep the editable player in a m
   for (const char* bad : {"Auto Mandolin", "Auto Model violin", "Auto Pure tone", "Auto Auto Flute"}) {
     std::ofstream(file)<<"MMathEn-3 120 1 -1 1 0 0\n\""<<bad<<"\" 80 0 0 0 0\n";
     CHECK_FALSE(openArrangement(file));
+  }
+  CHECK(fs::remove(file));
+}
+
+TEST_CASE("A phrase can peak or dip on a shared interior attack", "[arrange][phrase]") {
+  Arrangement score;
+  score.parts.resize(2);
+  auto& a=score.parts[0];
+  auto& b=score.parts[1];
+  for (int t:{0,1,3,7,8}) a.at(t)={63};
+  for (int t:{3,4}) b.at(t)={55};
+  REQUIRE(score.rampTouch(0,1,30,50,-1,90));
+  CHECK(a.at(0).touch==30);
+  CHECK(a.at(1).touch==50);
+  CHECK(a.at(3).touch==90);
+  CHECK(b.at(3).touch==90);
+  CHECK(b.at(4).touch==80);
+  CHECK(a.at(7).touch==50);
+  CHECK(a.at(8).touch==75);
+  CHECK(b.at(2)==Beat{});
+  REQUIRE(score.rampTouch(0,1,80,70,0,20));
+  CHECK(a.at(3).touch==20);
+  CHECK(b.at(3).touch==90);
+  REQUIRE(score.rampTouch(0,1,45,65,1,100));
+  CHECK(b.at(3).touch==45);
+  CHECK(b.at(4).touch==65);
+  auto copy=score;
+  CHECK_FALSE(score.rampTouch(0,1,80,70,0,101));
+  CHECK(score==copy);
+}
+
+TEST_CASE("Single-note ornaments respect the instrument and the written approach", "[arrange][phrase]") {
+  Arrangement score;
+  score.parts.resize(1);
+  auto& p=score.parts[0];
+  p.at(0)={57};
+  p.at(2)={69};
+  CHECK(p.approachPitch(2,Portamento)==57);
+  CHECK(p.approachPitch(2,GraceUp)==68);
+  CHECK(p.approachPitch(2,GraceDown)==70);
+  p.at(0).root=56;
+  CHECK_FALSE(p.acceptsStyle(2,Portamento));
+  p.at(0)={64,-1,0};
+  CHECK_FALSE(p.acceptsStyle(2,Portamento));
+  p.at(0).length=1;
+  for (int style:{Breath,Staccato,Spiccato,Marcato}) {
+    p.at(0).style=style;
+    CHECK_FALSE(p.acceptsStyle(2,Portamento));
+  }
+  p.at(4)={69,0};
+  p.at(6)={21};
+  p.at(7)={108};
+  REQUIRE(score.setStyle(0,1,GraceUp));
+  CHECK(p.at(4).style==Natural);
+  CHECK(p.at(6).style==Natural);
+  CHECK(p.at(7).style==GraceUp);
+  CHECK_FALSE(p.acceptsStyle(7,GraceDown));
+  p.voice=Voice::ModelKit;
+  CHECK_FALSE(p.acceptsStyle(2,GraceDown));
+  CHECK_FALSE(p.acceptsStyle(2,Portamento));
+}
+
+TEST_CASE("Grace notes and slides approach the target and resolve on time", "[arrange][phrase]") {
+  Arrangement score;
+  score.bars=2;
+  score.bpm=120;
+  score.parts.resize(1);
+  auto& p=score.parts[0];
+  p.voice=Voice::Sine;
+  p.at(2)={69,-1,1,75,GraceUp};
+  p.at(4)={69,-1,1,75,GraceDown};
+  p.at(6)={57};
+  p.at(8)={69,-1,1,75,Portamento};
+  p.at(10)={81};
+  p.at(12)=p.at(8);
+  constexpr int rate=24000;
+  const auto mix=renderArrangement(score,440,rate,running).channel(0);
+  REQUIRE(mix.size()==4*rate);
+  auto crossings=[&](int tick,int ms) {
+    int n=0;
+    for (int i=tick*(rate/4)+ms*24;i<tick*(rate/4)+(ms+40)*24;++i)
+      n+=mix[i-1]<=0 && mix[i]>0;
+    return n;
+  };
+  CHECK(crossings(2,5)<crossings(4,5));
+  CHECK(crossings(8,5)<13);
+  CHECK(crossings(12,5)>26);
+  for (int tick:{2,4,8,12}) {
+    CAPTURE(tick);
+    CHECK(crossings(tick,250)>=17);
+    CHECK(crossings(tick,250)<=18);
+    auto one=renderArrangement(score,440,rate,running,{},nullptr,{0,tick}).channel(0);
+    REQUIRE(one.size()==rate/2);
+    CHECK(std::equal(one.begin()+rate/100,one.end()-rate/100,mix.begin()+tick*(rate/4)+rate/100));
+  }
+  auto second=renderArrangement(score,440,rate,running,{1,2}).channel(0);
+  REQUIRE(second.size()==rate*2);
+  CHECK(std::equal(second.begin()+rate/100,second.end(),mix.begin()+rate*2+rate/100));
+  p.at(6).style=Breath;
+  const auto plain=renderArrangement(score,440,rate,running,{},nullptr,{0,8});
+  p.at(8).style=Natural;
+  CHECK(plain.samples==renderArrangement(score,440,rate,running,{},nullptr,{0,8}).samples);
+}
+
+TEST_CASE("A grace note beyond Nyquist cannot extend a pluck in the grid", "[arrange][phrase]") {
+  Arrangement score;
+  score.parts.resize(1);
+  score.bars=1;
+  score.bpm=200;
+  auto& p=score.parts[0];
+  p.voice=Voice::ModelPizzBass;
+  p.at(0)={107,-1,1,50,GraceDown};
+  // The short pluck expires before the next eighth. A grace note would
+  // delay it by 60 ms, but C8 cannot be rendered at 8 kHz.
+  CHECK_FALSE(BeatGrid(score,8000).carriesInto(score,0,0,1));
+  CHECK(BeatGrid(score,24000).carriesInto(score,0,0,1));
+  const auto sound=renderArrangement(score,440,8000,running);
+  REQUIRE(sound.frames==9600);
+  p.at(0).style=Natural;
+  CHECK(sound.samples==renderArrangement(score,440,8000,running).samples);
+}
+
+TEST_CASE("Humanized releases match the recorded take and Auto lead across a bar", "[arrange][phrase]") {
+  Arrangement score;
+  score.parts.resize(1);
+  score.bars=2;
+  score.humanize=25;
+  auto& part=score.parts[0];
+  SECTION("The ukulele skips the opening frames of take five") {
+    score.bpm=86;
+    part.voice=Voice::Ukulele;
+    part.at(3)={81,-1,8,75,GraceUp};
+    CHECK_FALSE(score.carriesInto(0,3,8));
+    CHECK_FALSE(renderArrangement(score,440,48000,running,{1,2}).frames);
+    score.bpm=87;
+    CHECK(score.carriesInto(0,3,8));
+    CHECK(renderArrangement(score,440,48000,running,{1,2}).frames);
+  }
+  SECTION("A grace note shortens the requested Auto piano sustain") {
+    score.bpm=151;
+    part.automatic=true;
+    part.at(0)={72,-1,4,75,GraceUp};
+    CHECK_FALSE(score.carriesInto(0,0,8));
+    CHECK_FALSE(renderArrangement(score,440,48000,running,{1,2}).frames);
+    part.at(0).style=Natural;
+    CHECK(score.carriesInto(0,0,8));
+    CHECK(renderArrangement(score,440,48000,running,{1,2}).frames);
+  }
+}
+
+TEST_CASE("The longest descending slide and legato hold have room to resolve", "[arrange][phrase]") {
+  Arrangement score;
+  score.parts.resize(1);
+  score.bars=3;
+  score.bpm=48;
+  auto& p=score.parts[0];
+  p.voice=Voice::Sine;
+  p.at(0)={81};
+  p.at(2)={69,-1,8,75,Portamento};
+  p.at(18)={65};
+  for (int style:{Portamento,Legato}) {
+    p.at(2).style=style;
+    const auto note=renderArrangement(score,440,8000,running,{},nullptr,{0,2});
+    REQUIRE(note.frames==(style==Legato ? 80800 : 80000));
+    CHECK(std::any_of(note.samples.end()-600,note.samples.end(),
+                      [](double x){ return std::abs(x)>.001; }));
+    CHECK(score.carriesInto(0,2,18)==(style==Legato));
+  }
+}
+
+TEST_CASE("Version eight preserves new voices and styles including hidden notes", "[arrange][phrase]") {
+  const std::string file="test-wind-version.mmusic";
+  REQUIRE_FALSE(fs::exists(file));
+  Arrangement score;
+  score.bars=1;
+  auto& p=score.parts[0];
+  for (auto v:{Voice::AltoFlute,Voice::EnglishHorn,Voice::BassClarinet,Voice::Contrabassoon,Voice::Flute}) {
+    for (int style:{Natural,GraceUp,GraceDown,Portamento}) {
+      CAPTURE(v,style);
+      p.voice=v;
+      p.at(17)={61,-1,1,60,style};
+      REQUIRE(saveArrangement(score,file));
+      REQUIRE(openArrangement(file)==score);
+      if (v==Voice::Flute && style==Natural) continue;
+      std::ifstream in(file);
+      std::string data{std::istreambuf_iterator<char>(in),{}};
+      in.close();
+      REQUIRE(data.starts_with("MMathEn-8 "));
+      data[8]='7';
+      std::ofstream(file)<<data;
+      CHECK_FALSE(openArrangement(file));
+    }
   }
   CHECK(fs::remove(file));
 }

@@ -257,6 +257,58 @@ TEST_CASE("Unison players respond to touch and keep their tuning through loop ch
   }
 }
 
+TEST_CASE("Low woodwinds hold the concert pitch after the original recording ends", "[voices][lowwinds]") {
+  constexpr int rate=24000;
+  for (auto [voice,key] : {std::pair{Voice::AltoFlute,60},std::pair{Voice::EnglishHorn,57},
+                          std::pair{Voice::BassClarinet,45},std::pair{Voice::Contrabassoon,33}}) {
+    for (double a4 : {430.,450.}) {
+      CAPTURE(voice,key,a4);
+      const auto held=performanceNote({key},a4,rate,{voice,.78f},7*rate,3);
+      REQUIRE(held.frames==7*rate);
+      CHECK(voiceDurationLimit(voice,key,.78f)==10.);
+      for (int offset : {0,6*rate}) {
+        const double center=component(held,app::tuner::frequency(key,a4),offset);
+        for (int neighbor : {key-1,key+1})
+          CHECK(center>2*component(held,app::tuner::frequency(neighbor,a4),offset));
+      }
+    }
+  }
+}
+
+TEST_CASE("Low woodwinds change the spectral balance at the same pitch", "[voices][lowwinds]") {
+  // Measure high-frequency energy with a first difference, then cancel
+  // the effect of gain by dividing by the energy of the whole note.
+  constexpr int rate=24000;
+  const auto brightness=[](const mmathen::WavData& w) {
+    double high=0;
+    for (int i=1;i<rate;++i) {
+      const double difference=w.samples[i]-w.samples[i-1];
+      high+=difference*difference;
+    }
+    return high/(rate*energy(w,0,rate));
+  };
+  for (auto [voice,source] : {std::pair{Voice::AltoFlute,Voice::Flute},
+                             std::pair{Voice::EnglishHorn,Voice::Oboe},
+                             std::pair{Voice::BassClarinet,Voice::Clarinet},
+                             std::pair{Voice::Contrabassoon,Voice::Bassoon}}) {
+    CAPTURE(voice);
+    const auto original=performanceNote({60},440,rate,{source,.78f},rate,0);
+    const auto lower=performanceNote({60},440,rate,{voice,.78f},rate,0);
+    REQUIRE(original.frames==rate);
+    REQUIRE(lower.frames==rate);
+    CHECK(brightness(lower)<.95*brightness(original));
+    for (int key : {21,55,107}) {
+      CAPTURE(key);
+      const auto soft=performanceNote({key},442,8000,{voice,.1f},800,3);
+      const auto firm=performanceNote({key},442,8000,{voice,1.f},800,3);
+      REQUIRE(soft.frames==800);
+      REQUIRE(firm.frames==800);
+      CHECK(energy(firm,0,800)>1e-6);
+      CHECK(energy(firm,0,800)>energy(soft,0,800));
+    }
+  }
+}
+
 TEST_CASE("Muted instruments change the overtone balance while retaining pitch", "[voices][mutes]") {
   constexpr int rate=48000, midi=64;
   const double hz=app::tuner::frequency(midi);
@@ -305,7 +357,8 @@ TEST_CASE("Bows, winds and brass sustain a whole ten-second phrase without gaps"
                      Voice::ChamberStrings, Voice::DoubleReeds, Voice::LowBrass,
                      Voice::LowStrings, Voice::HornWinds, Voice::FluteHarp, Voice::FluteViolins,
                      Voice::MutedStrings, Voice::MutedTrumpet, Voice::ViolinDuo, Voice::CelloChoir,
-                     Voice::FluteDuo, Voice::HornChoir}) {
+                     Voice::FluteDuo, Voice::HornChoir, Voice::AltoFlute, Voice::EnglishHorn,
+                     Voice::BassClarinet, Voice::Contrabassoon}) {
     CAPTURE(static_cast<int>(voice));
     const int midi = voice == Voice::Piccolo ? 84 : voice == Voice::DoubleBass ? 40 : 60;
     const auto w = performanceNote({midi},442,rate,{voice},frames,3);
@@ -331,7 +384,8 @@ TEST_CASE("Short attacks speak promptly and alternate takes are repeatable", "[d
   constexpr int rate = 48000, frames = 4320;
   // This clarinet sample has a particularly slow natural onset.
   for (auto voice : {Voice::Clarinet, Voice::Trumpet, Voice::Violin, Voice::Mandolin,
-                     Voice::ViolinDuo, Voice::CelloChoir, Voice::FluteDuo, Voice::HornChoir}) {
+                     Voice::ViolinDuo, Voice::CelloChoir, Voice::FluteDuo, Voice::HornChoir,
+                     Voice::AltoFlute, Voice::EnglishHorn, Voice::BassClarinet, Voice::Contrabassoon}) {
     CAPTURE(static_cast<int>(voice));
     const auto original = performanceNote({77},440,rate,{voice},frames,0);
     REQUIRE(original.frames == frames);
@@ -403,6 +457,9 @@ TEST_CASE("Arranged reference notes preserve tuning and reject invalid requests"
   CHECK(performanceNote({108},440,rate,sine,frames,0).samples.empty());
   for (int length : {-1,0,1,frames+1})
     CHECK(performanceNote({60},440,rate,sine,length,0).samples.empty());
+  CHECK(performanceNote({60},440,rate,sine,frames,0,rate/10).frames==frames+rate/10);
+  for (int tail : {-1,rate/10+1})
+    CHECK(performanceNote({60},440,rate,sine,frames,0,tail).samples.empty());
   for (int variation : {-1,9})
     CHECK(performanceNote({60,64,67},440,rate,{Voice::Strings},frames,variation).samples.empty());
 }

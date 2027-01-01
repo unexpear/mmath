@@ -121,7 +121,7 @@ static int modelKey(Voice voice, int midi) {
   return root;
 }
 
-double modelDurationLimit(Voice voice, int midi, bool longDecay) {
+double modelDurationLimit(Voice voice, int midi, bool longDecay, double skipped) {
   // Match the individual strike buffers in renderKit and renderStruck.
   // Kit pieces are selected by key, never pitch-shifted.
   if (voice==Voice::ModelSnare) return .6;
@@ -139,7 +139,7 @@ double modelDurationLimit(Voice voice, int midi, bool longDecay) {
   if (voice<Voice::ModelGuitar || voice>Voice::ModelHandbells) return 10.;
   const double seconds=!longDecay ? 1.5 : voice==Voice::ModelCelesta ? 1.6 :
       voice==Voice::ModelGlockenspiel ? 1.8 : voice==Voice::ModelChimes ? 2.5 : 3.;
-  return seconds * std::exp2((modelKey(voice,midi)-midi)/12.);
+  return (seconds-skipped) * std::exp2((modelKey(voice,midi)-midi)/12.);
 }
 
 std::shared_ptr<const ModelRoot> modelRoot(Voice voice, int midi, const PlayerSettings& player, bool longDecay) {

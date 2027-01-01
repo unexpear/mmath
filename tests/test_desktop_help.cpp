@@ -12,6 +12,10 @@ TEST_CASE("Help search recognizes workflow terms in any order and case", "[deskt
   };
   CHECK(first("  tReMoLo  ")==Notes);
   CHECK(first("entry STEP")==Notes);
+  CHECK(first("portamento")==Notes);
+  CHECK(first("grace down")==Notes);
+  CHECK(first("shape the middle")==Passages);
+  CHECK(first("bass clarinet")==Instruments);
   CHECK(first("bars loop")==Passages);
   CHECK(first("transpose semitones")==Passages);
   CHECK(first("crescendo")==Passages);

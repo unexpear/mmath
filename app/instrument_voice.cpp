@@ -150,13 +150,13 @@ double sampleStride(const Recording& r, int midi, double a4, double rate) {
 }
 
 constexpr double takes[] = {0, .55, -.85, .3, -.45, .95, -.2, .7, -.65};
-int takeOffset(const Recording& r, int variation, bool sustain) {
-  return variation ? static_cast<int>((1+takes[variation])*r.rate()*(sustain ? .004 : .0007)) : 0;
+int takeOffset(int rate, int variation, bool sustain) {
+  return variation ? static_cast<int>((1+takes[variation])*rate*(sustain ? .004 : .0007)) : 0;
 }
 
 // Shape each player's sound before its release envelope. Filter state stays
 // local to the note, even for chords, octave doubles and overlapping attacks.
-struct Mute {
+struct ToneColor {
   mmathen::Biquad shelf, resonance;
   double attack, gain, decay;
 
@@ -169,34 +169,52 @@ struct Mute {
   }
 };
 
-std::optional<Mute> muteFor(Voice voice, double hz, double touch, mmathen::SampleRateHz rate) {
+std::optional<ToneColor> toneColor(Voice voice, double hz, double touch, mmathen::SampleRateHz rate) {
   using namespace mmathen;
   const auto corner=[&](double f) { return FrequencyHz{std::min(.43*rate.value(),f)}; };
   switch (voice) {
     case Voice::FeltPiano:
       // A softer impact spreads the hammer transient. Harder strikes
       // recover some high partials while keeping the rounded attack.
-      return Mute{Biquad(makeHighShelf(corner(420+hz+540*touch),-19+7*touch,.65,rate).value()),
-                  Biquad(makeLowpass(corner(2200+1.5*hz+1500*touch),.68,rate).value()),
-                  .010-.007*touch,.91,std::exp(-.42/rate.value())};
+      return ToneColor{Biquad(makeHighShelf(corner(420+hz+540*touch),-19+7*touch,.65,rate).value()),
+                       Biquad(makeLowpass(corner(2200+1.5*hz+1500*touch),.68,rate).value()),
+                       .010-.007*touch,.91,std::exp(-.42/rate.value())};
     case Voice::MutedStrings:
       // Reduce the bridge's upper-mid projection as well as bow noise.
-      return Mute{Biquad(makeHighShelf(corner(1150+.65*hz),-13+4*touch,.62,rate).value()),
-                  Biquad(makePeaking(corner(2750),-5,.92,rate).value()),.009,.94,1};
+      return ToneColor{Biquad(makeHighShelf(corner(1150+.65*hz),-13+4*touch,.62,rate).value()),
+                       Biquad(makePeaking(corner(2750),-5,.92,rate).value()),.009,.94,1};
     case Voice::MutedTrumpet:
       // The bell mute weakens the low partials and emphasizes a band
       // above them. The band stays fixed as the player changes pitch.
-      return Mute{Biquad(makeLowShelf(corner(980),-9,.68,rate).value()),
-                  Biquad(makePeaking(corner(1850),4+3*touch,1.65,rate).value()),.001,.86,1};
+      return ToneColor{Biquad(makeLowShelf(corner(980),-9,.68,rate).value()),
+                       Biquad(makePeaking(corner(1850),4+3*touch,1.65,rate).value()),.001,.86,1};
     case Voice::DampedHarp:
       // Keep the pick transient, then damp the string under the hand.
-      return Mute{Biquad(makeHighShelf(corner(1100+hz),-6,.68,rate).value()),
-                  Biquad(makePeaking(corner(680),2,.8,rate).value()),0,1,std::exp(-(14-4*touch)/rate.value())};
+      return ToneColor{Biquad(makeHighShelf(corner(1100+hz),-6,.68,rate).value()),
+                       Biquad(makePeaking(corner(680),2,.8,rate).value()),0,1,std::exp(-(14-4*touch)/rate.value())};
+    // The low winds use higher recordings played back more slowly. Keep
+    // the broad bore and bell resonances in the same band across roots.
+    case Voice::AltoFlute:
+      return ToneColor{Biquad(makeHighShelf(corner(910),-11+6*touch,.68,rate).value()),
+                       Biquad(makePeaking(corner(335),3.1,.76,rate).value()),
+                       .017-.011*touch,.92,1};
+    case Voice::EnglishHorn:
+      return ToneColor{Biquad(makeHighShelf(corner(2080),-9+5*touch,.72,rate).value()),
+                       Biquad(makePeaking(corner(810),4.5,1.13,rate).value()),
+                       .014-.009*touch,.72,1};
+    case Voice::BassClarinet:
+      return ToneColor{Biquad(makeLowShelf(corner(330),3-.9*touch,.67,rate).value()),
+                       Biquad(makePeaking(corner(1480),1+4*touch,1.1,rate).value()),
+                       .019-.013*touch,.81,1};
+    case Voice::Contrabassoon:
+      return ToneColor{Biquad(makeHighShelf(corner(1350),-5+6*touch,.74,rate).value()),
+                       Biquad(makePeaking(corner(360),3.8,1.2,rate).value()),
+                       .026-.017*touch,.74,1};
     default: return {};
   }
 }
 
-// Each unison part wanders around its original playback position by less
+// Each player wanders around its original playback position by less
 // than a third of a millisecond. This keeps pitch centered even across
 // loop changes. Interpolate the motion between control points.
 struct Intonation {
@@ -231,13 +249,13 @@ int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, dou
   // notes distinct without shifting their pitch or moving their beat.
   const double accent = takes[variation];
   const double frequency = tuner::frequency(midi,a4);
-  auto mute=muteFor(color,frequency,touch,out.rate);
+  auto tone=toneColor(color,frequency,touch,out.rate);
   int offset = 0;
   if (sustain) {
     const double lead = std::min(.09*rate,.22*length) * (1-.16*accent);
     offset = attackStart(r,static_cast<int>(lead*stride));
   }
-  offset += takeOffset(r,variation,sustain);
+  offset += takeOffset(r.rate(),variation,sustain);
   const int available = static_cast<int>((r.frames-offset)/stride);
   const double period = rate/frequency;
   // A short recording must still fit the overlap and the phase search.
@@ -252,7 +270,7 @@ int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, dou
   // noise, hammer attacks and string decay come from the recordings themselves.
   const double cutoff = std::min(.45 * rate, (1400 + 11500 * touch * touch + frequency)*(1+.13*accent));
   const double smooth = 1 - std::exp(-2 * std::numbers::pi * cutoff / rate);
-  const double rise = (sustain ? shape.attack : .0003) + .003 * (1-touch) + (mute ? mute->attack : 0.);
+  const double rise = (sustain ? shape.attack : .0003) + .003 * (1-touch) + (tone ? tone->attack : 0.);
   const double attack = 1.0 / std::min(length / 3.0,rate * rise * (1-.24*accent));
   // Resample just once even for a long note at a large transposition.
   std::vector<double> body;
@@ -297,7 +315,7 @@ int playNote(mmathen::WavData& out, const Recording& r, int midi, double a4, dou
     filtered += smooth * (v - filtered);
     double env = std::min(1.0, j * attack);
     if (j >= length - release) env *= ease(static_cast<double>(length - 1 - j) / release);
-    out.samples[start+j] += gain * (mute ? mute->apply(filtered) : filtered) * env * pressure;
+    out.samples[start+j] += gain * (tone ? tone->apply(filtered) : filtered) * env * pressure;
   }
   return length;
 }
@@ -329,6 +347,11 @@ Route automaticRoute(Voice recording, int key) {
 
 // Resolve each key independently, including chord tones. The calibration is
 // for the built-in players. Explicit sounds and edited players bypass it.
+// Share the Auto lead decision with the arranger's held-note indicators.
+bool needsRecording(double requested, double recording, double model) {
+  return std::min(requested,recording)>model+.05;
+}
+
 int playAutomatic(mmathen::WavData& out, const VoicePair& pair, int midi, double a4,
                   double touch, int start, int length, double gain, int variation) {
   const auto* record=nearest(pair.recording,midi);
@@ -353,7 +376,7 @@ int playAutomatic(mmathen::WavData& out, const VoicePair& pair, int midi, double
       return double(r.frames)/r.rate() * (440./a4) * std::exp2((r.midi-midi)/12.);
     };
     const double modeledSeconds=duration(model);
-    if (std::min(length/out.rate.value(),duration(*record))>modeledSeconds+.05) {
+    if (needsRecording(length/out.rate.value(),duration(*record),modeledSeconds)) {
       leadModel=false;
     }
   }
@@ -560,7 +583,7 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
   if (notes.empty() || notes.size() > (arpeggiate ? 8u : 6u) || !std::isfinite(a4) || a4 < 430 || a4 > 450 ||
       sampleRate < 8000 || sampleRate > 384000 || !std::isfinite(p.touch) ||
       p.touch < 0 || p.touch > 1 || p.stepMs < 150 || p.stepMs > 900 || (arpeggiate && strum) ||
-      requested > 10*sampleRate || variation < 0 || variation > 8) return {};
+      requested > 10*sampleRate+sampleRate/10 || variation < 0 || variation > 8) return {};
   const bool arranged = requested > 0;
   const auto seats = ensemble(p.voice);
   const auto* pair=p.automatic ? voicePair(p.voice) : nullptr;
@@ -621,7 +644,7 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
         // A transposed pluck or strike can run out of samples before the
         // written release. Render the same player for longer, never loop it.
         if (arranged && !drums && envelope(voice).swell==0 &&
-            length*sampleStride(source,pitch,a4,sampleRate)>source.frames-takeOffset(source,variation,false)) {
+            length*sampleStride(source,pitch,a4,sampleRate)>source.frames-takeOffset(source.rate(),variation,false)) {
           body=modelRoot(voice,pitch,p.player,true);
           if (!body) return false;
           source={voice,body->midi,0,static_cast<int>(body->samples.size()),body->samples.data()};
@@ -652,8 +675,24 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
       if (count) rendered=std::max(rendered,start+count);
       return count>0;
     };
+    // Move the recording lookup up by the interval between instruments,
+    // then resample to the original concert pitch. Give each note a little
+    // air movement after the attack and a release suited to the larger bore.
+    const auto wind = [&](Voice source, int intervalUp, double tail, double depthMs) {
+      const auto* r=nearest(source,midi+intervalUp);
+      if (!r || static_cast<std::uint64_t>(r->start+r->frames)>bank::frames) return false;
+      Intonation breath{.71*midi+.92*variation,4.7+1.3*p.touch+.52*takes[variation],
+                        .001*depthMs*(.65+.35*p.touch)};
+      const int count=playNote(out,*r,midi,a4,p.touch,start,length,gain,true,variation,tail,p.voice,&breath);
+      if (count) rendered=std::max(rendered,start+count);
+      return count>0;
+    };
     bool ready = false;
     switch (p.voice) {
+      case Voice::AltoFlute: ready=wind(Voice::Flute,5,.110,.20); break;
+      case Voice::EnglishHorn: ready=wind(Voice::Oboe,7,.095,.15); break;
+      case Voice::BassClarinet: ready=wind(Voice::Clarinet,12,.125,.11); break;
+      case Voice::Contrabassoon: ready=wind(Voice::Bassoon,12,.145,.14); break;
       case Voice::ViolinDuo: ready=unison({Voice::Violin,2,.79,.65,10,.22}); break;
       case Voice::CelloChoir: ready=unison({Voice::Cello,3,.57,.76,7,.20}); break;
       case Voice::FluteDuo: ready=unison({Voice::Flute,2,.55,.79,8,.16}); break;
@@ -700,40 +739,48 @@ mmathen::WavData render(const std::vector<int>& notes, double a4, int sampleRate
 }
 }  // namespace
 
-double voiceDurationLimit(Voice voice, int key, float touch, bool automatic) {
-  if (key<21 || key>108 || !std::isfinite(touch) || touch<0 || touch>1) return 0.;
-  const auto recorded = [](Voice source, int pitch) {
-    if (envelope(source).swell>0) return 10.;
+double voiceDurationLimit(Voice voice, int key, float touch, bool automatic, int variation, double requested) {
+  if (key<21 || key>108 || !std::isfinite(touch) || touch<0 || touch>1 ||
+      variation<0 || variation>=int(std::size(takes)) || !std::isfinite(requested) || requested<=0) return 0.;
+  const double limit=std::clamp(requested,10.,10.1);
+  const auto recorded = [&](Voice source, int pitch, int take) {
+    if (envelope(source).swell>0) return limit;
     const auto* r=nearest(source,pitch);
-    return r ? std::min(10.,r->frames/sampleStride(*r,pitch,440.,1.)) : 10.;
+    if (!r) return limit;
+    const int available=r->frames-takeOffset(r->rate(),take,false);
+    return std::min(limit,available/sampleStride(*r,pitch,440.,1.));
+  };
+  const auto player = [&](Voice model, bool longDecay) {
+    if (envelope(model).swell>0) return limit;
+    const double skipped=takeOffset(48000,variation,false)/48000.;
+    const double seconds=modelDurationLimit(model,key,longDecay,skipped);
+    return std::min(limit,unpitched(model) ? seconds-skipped : seconds);
   };
   if (automatic) {
     const auto* pair=voicePair(voice);
     if (!pair || voice!=pair->recording) return 0.;
     const char route=automaticRoute(voice,key).source;
-    const double sampleLength=recorded(voice,key);
-    if (route=='m') return std::min(10.,modelDurationLimit(pair->model,key));
-    if (route=='M') {
-      // playAutomatic switches to a longer recording after 50 ms of
-      // overhang. The secondary layer always ends with the lead.
-      const double primary=std::min(10.,modelDurationLimit(pair->model,key,false));
-      if (sampleLength<=primary+.05) return primary;
-    }
-    return sampleLength;
+    if (route=='m') return player(pair->model,requested>1.);
+    // Route selection uses the original lengths. Only the selected
+    // attack skips frames for humanization.
+    if (route=='M' && !needsRecording(requested,recorded(voice,key,0),
+                                      modelDurationLimit(pair->model,key,false)))
+      return player(pair->model,false);
+    return recorded(voice,key,variation);
   }
-  if (modeled(voice)) return std::min(10.,modelDurationLimit(voice,key));
+  if (modeled(voice)) return player(voice,true);
   if (voice==Voice::DampedHarp)
-    return std::min(dampedHarpSeconds(touch),recorded(Voice::Harp,key));
-  if (voice==Voice::FeltPiano) return recorded(Voice::Piano,key);
+    return std::min(dampedHarpSeconds(touch),recorded(Voice::Harp,key,variation));
+  if (voice==Voice::FeltPiano) return recorded(Voice::Piano,key,variation);
   const auto seats=ensemble(voice);
-  if (seats.empty()) return recorded(voice,key);
+  if (seats.empty()) return recorded(voice,key,variation);
   // Use the same active players, octave doubles and entrance delays as playback.
-  double limit=0;
+  double latest=0;
   playEnsemble(seats,key,touch,10.,[&](Voice source, int pitch, double level, double delay) {
-    if (level>0) limit=std::max(limit,delay+recorded(source,pitch));
+    if (level>0) latest=std::max(latest,delay+recorded(source,pitch,variation));
     return true;
   });
-  return std::min(10.,limit);
+  return std::min(limit,latest);
 }
 
 mmathen::WavData instrumentTones(const std::vector<int>& notes, double a4, int sampleRate,
@@ -742,8 +789,8 @@ mmathen::WavData instrumentTones(const std::vector<int>& notes, double a4, int s
 }
 
 mmathen::WavData performanceNote(const std::vector<int>& notes, double a4, int rate,
-                                const Performance& p, int frames, int variation) {
-  if (frames < 3) return {};
-  return render(notes,a4,rate,p,false,false,frames,variation);
+                                const Performance& p, int frames, int variation, int tailFrames) {
+  if (rate<8000 || rate>384000 || frames<3 || frames>10*rate || tailFrames<0 || tailFrames>rate/10) return {};
+  return render(notes,a4,rate,p,false,false,frames+tailFrames,variation);
 }
 }  // namespace app::music
